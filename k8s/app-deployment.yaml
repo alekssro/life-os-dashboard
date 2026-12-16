@@ -53,6 +53,12 @@ spec:
                 secretKeyRef:
                   name: lifeos-secrets
                   key: API_SECRET_KEY
+            - name: HA_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: lifeos-secrets
+                  key: HA_TOKEN
+                  optional: true
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:

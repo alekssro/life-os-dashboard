@@ -273,6 +273,75 @@ still succeeds and the failure is logged.
 
 ---
 
+## Home Assistant Integration
+
+The dashboard can mirror its tasks into a Home Assistant `todo.*` list, so the
+tablet dashboard shows the same tasks as Superlist/Life OS, 100% on the local
+network. With Superlist connected the chain is
+`Superlist -> Life OS -> Home Assistant`.
+
+### Setup
+
+1. In Home Assistant add a **Local To-do** list (Settings → Devices & services →
+   Add integration → *Local To-do*), e.g. named `Life OS` (`todo.life_os`). Other
+   `todo` providers work only if they support descriptions (the item identity
+   is stored in the description as `[lifeos:<task id>]`) and due dates.
+2. Create a Long-Lived Access Token (Profile → Security).
+3. Set `HA_URL`, `HA_TOKEN` and `HA_TODO_ENTITY` (see `.env.example`, or the
+   `lifeos-config` ConfigMap / `lifeos-secrets` Secret in `k8s/`). The sync
+   starts at boot and then every `HA_SYNC_INTERVAL_SECONDS`.
+4. Optional: `SUPERLIST_AUTOSYNC=true` makes the **server** pull Superlist
+   (otherwise it is only pulled while a dashboard tab is open and visible).
+
+### Rules
+
+| Situation | Result |
+| --- | --- |
+| Open task in scope, not in HA | Added to HA (title, due date, notes) |
+| Title / due date / notes changed in the dashboard | HA is updated (dashboard wins) |
+| Task completed in the dashboard | HA item set to completed |
+| Item completed in HA | Task completed in the dashboard and in Superlist |
+| Item deleted in HA | Never re-added (tombstone), so there are no loops |
+| Task leaves the scope window or is deleted | Item removed from HA |
+| Item created in HA (voice, UI) | Ignored, or imported as a task + Superlist task when `HA_IMPORT_NEW_ITEMS=true` |
+
+Scope: `HA_TODO_SCOPE=due` (default) mirrors overdue tasks, tasks due within
+`HA_TODO_HORIZON_DAYS` days and Top 3; `all` mirrors every open task.
+Superlist cannot reopen tasks, so reopening one in HA only changes HA.
+
+### API
+
+```bash
+# status + result of the last run
+curl -H "Authorization: Bearer $API_SECRET_KEY" http://localhost:3000/api/integrations/homeassistant
+
+# run a sync now
+curl -X POST -H "Authorization: Bearer $API_SECRET_KEY" http://localhost:3000/api/integrations/homeassistant
+```
+
+To make HA changes show up immediately, add an automation in Home Assistant
+(it needs a `rest_command` pointing at the POST above):
+
+```yaml
+triggers:
+  - trigger: todo.item_completed
+    target: { entity_id: todo.life_os }
+  - trigger: todo.item_added
+    target: { entity_id: todo.life_os }
+actions:
+  - action: rest_command.lifeos_sync
+```
+
+### Verification
+
+```bash
+npx tsc scripts/verify-ha-todo.ts --outDir /tmp/ha-check --module commonjs \
+  --target es2020 --moduleResolution node --skipLibCheck
+node /tmp/ha-check/scripts/verify-ha-todo.js
+```
+
+---
+
 ## Local Development (Without Docker)
 
 If you have a local PostgreSQL instance running:
