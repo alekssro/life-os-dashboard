@@ -4,6 +4,7 @@
  */
 import { prisma } from '@/lib/prisma';
 import { serializeDueDate, todayISO, parseISODateLocal } from '@/lib/date';
+import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { getSetting, setSetting } from '@/lib/settings';
 import { pushSuperlistCompletion } from '@/lib/superlistWrite';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
@@ -117,6 +118,7 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
     status: t.status,
     dueDate: serializeDueDate(t.dueDate),
     isTop3: t.isTop3,
+    superlistUrl: t.superlistUrl ?? buildSuperlistTaskUrl(t.superlistListId, t.superlistId),
   }));
   const links: PlanLink[] = linkRows.map((l) => ({
     taskId: l.taskId,

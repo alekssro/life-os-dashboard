@@ -11,7 +11,8 @@
  *  - task done/cancelled in the dashboard      -> complete the HA item
  *  - HA item completed by the user (it was
  *    needs_action the last time we looked)     -> complete the task in the dashboard
- *  - title / due date / notes drift            -> the dashboard wins, HA is updated
+ *  - title / due date / notes / Superlist link
+ *    drift                                     -> the dashboard wins, HA is updated
  *  - item deleted by the user in HA            -> tombstone: never re-added (no loops)
  *  - task leaves the scope window              -> item removed from HA
  *  - HA item carrying our marker whose task no
@@ -31,6 +32,8 @@ export interface PlanTask {
   /** Calendar day YYYY-MM-DD, or null. */
   dueDate: string | null;
   isTop3: boolean;
+  /** Direct link to the task in Superlist, shown in the HA item description. */
+  superlistUrl?: string | null;
 }
 
 export interface PlanLink {
@@ -79,6 +82,7 @@ export interface Plan {
 }
 
 const MARKER_RE = /\[lifeos:([0-9a-fA-F-]{8,40})\]/;
+const LINK_RE = /^Superlist: \S+[ \t]*$/m;
 const CLOSED = new Set(['DONE', 'CANCELLED']);
 
 export function markerFor(taskId: string): string {
@@ -90,15 +94,27 @@ export function parseMarker(description: string | null | undefined): string | nu
   return m ? m[1] : null;
 }
 
-/** Notes shown in HA with the identity marker appended on its own line. */
-export function buildDescription(notes: string | null | undefined, taskId: string): string {
+/**
+ * Description shown in HA: notes, then `Superlist: <url>` (when the task is
+ * linked), then the identity marker on its own line.
+ */
+export function buildDescription(
+  notes: string | null | undefined,
+  taskId: string,
+  superlistUrl?: string | null
+): string {
+  const parts: string[] = [];
   const text = (notes || '').trim();
-  return text ? `${text}\n\n${markerFor(taskId)}` : markerFor(taskId);
+  if (text) parts.push(text);
+  const url = (superlistUrl || '').trim();
+  if (url) parts.push(`Superlist: ${url}`);
+  parts.push(markerFor(taskId));
+  return parts.join('\n\n');
 }
 
-/** The user-visible part of an HA description (marker removed). */
+/** The user-visible part of an HA description (identity marker and Superlist link removed). */
 export function stripMarker(description: string | null | undefined): string {
-  return (description || '').replace(MARKER_RE, '').trim();
+  return (description || '').replace(MARKER_RE, '').replace(LINK_RE, '').trim();
 }
 
 function normalize(s: string | null | undefined): string {
@@ -182,7 +198,7 @@ export function planHaTodoSync(input: {
         taskId: task.id,
         summary: task.title,
         due: task.dueDate,
-        description: buildDescription(task.notes, task.id),
+        description: buildDescription(task.notes, task.id, task.superlistUrl),
       });
       continue;
     }
@@ -201,7 +217,7 @@ export function planHaTodoSync(input: {
 
     if (item.summary !== task.title) patch.rename = task.title;
     if (dayOf(item.due) !== task.dueDate) patch.due = task.dueDate;
-    const wanted = buildDescription(task.notes, task.id);
+    const wanted = buildDescription(task.notes, task.id, task.superlistUrl);
     if (normalize(item.description) !== normalize(wanted)) patch.description = wanted;
 
     if (Object.keys(patch).length > 0) {
