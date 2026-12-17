@@ -361,6 +361,9 @@ npx tsc scripts/verify-ha-todo.ts --outDir /tmp/ha-check --module commonjs \
   --target es2020 --moduleResolution node --skipLibCheck
 node /tmp/ha-check/scripts/verify-ha-todo.js
 ```
+
+---
+
 ## Note Ingestion (handwritten / digital notes -> Inbox)
 
 `POST /api/ingest/notes` receives the actions found in a processed note (for
