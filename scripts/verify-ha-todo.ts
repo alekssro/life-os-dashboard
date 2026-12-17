@@ -91,6 +91,29 @@ check('HA datetime due compares by day',
 check('notes drift updates description',
   types(plan({ tasks: [task({ notes: 'nueva' })], items: [item()], links: [link()] })), ['ha_update']);
 
+// Superlist link
+const URL1 = 'https://app.superlist.com/lists/L1/tasks/T1';
+check('description: notes, then link, then marker',
+  buildDescription('nota', T1, URL1), `nota\n\nSuperlist: ${URL1}\n\n[lifeos:${T1}]`);
+check('description: link without notes', buildDescription(null, T1, URL1), `Superlist: ${URL1}\n\n[lifeos:${T1}]`);
+check('description: no link keeps the old format', buildDescription('nota', T1), `nota\n\n[lifeos:${T1}]`);
+check('marker still parsed with a link', parseMarker(buildDescription('x', T1, URL1)), T1);
+check('stripMarker removes link and marker', stripMarker(buildDescription('nota', T1, URL1)), 'nota');
+check('stripMarker keeps a user line that merely mentions Superlist',
+  stripMarker('ver Superlist: es lento\n\n[lifeos:' + T1 + ']'), 'ver Superlist: es lento');
+check('add carries the link',
+  (plan({ tasks: [task({ superlistUrl: URL1 })] }).actions[0] as any).description, buildDescription(null, T1, URL1));
+check('mirrored with link and equal -> no actions',
+  plan({ tasks: [task({ superlistUrl: URL1 })], items: [item({ description: buildDescription(null, T1, URL1) })], links: [link()] }).actions, []);
+check('link appears later (task mirrored to Superlist): HA item updated once',
+  plan({ tasks: [task({ superlistUrl: URL1 })], items: [item()], links: [link()] }).actions,
+  [{ type: 'ha_update', uid: 'u1', taskId: T1, patch: { description: buildDescription(null, T1, URL1) } }]);
+check('link changes: HA item updated',
+  plan({ tasks: [task({ superlistUrl: URL1 + 'x' })], items: [item({ description: buildDescription(null, T1, URL1) })], links: [link()] }).actions
+    .map((a: any) => a.patch && Object.keys(a.patch)), [['description']]);
+check('link keeps notes edited in HA out of the picture (dashboard wins)',
+  types(plan({ tasks: [task({ notes: 'a', superlistUrl: URL1 })], items: [item({ description: 'otra cosa\n\n[lifeos:' + T1 + ']' })], links: [link()] })), ['ha_update']);
+
 // HA -> dashboard
 check('completed in HA (was open) completes the task',
   plan({ tasks: [task()], items: [item({ status: 'completed' })], links: [link()] }).actions,

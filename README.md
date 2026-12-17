@@ -299,6 +299,7 @@ network. With Superlist connected the chain is
 | --- | --- |
 | Open task in scope, not in HA | Added to HA (title, due date, notes) |
 | Title / due date / notes changed in the dashboard | HA is updated (dashboard wins) |
+| Task linked to Superlist | The HA item description shows `Superlist: <url>` (added or fixed on the next tick) |
 | Task completed in the dashboard | HA item set to completed |
 | Item completed in HA | Task completed in the dashboard and in Superlist |
 | Item deleted in HA | Never re-added (tombstone), so there are no loops |
