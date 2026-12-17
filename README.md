@@ -364,6 +364,43 @@ node /tmp/ha-check/scripts/verify-ha-todo.js
 
 ---
 
+## Note Ingestion (handwritten / digital notes -> Inbox)
+
+`POST /api/ingest/notes` receives the actions found in a processed note (for
+example a reMarkable page distilled by a local job) and files each one in the
+**Needs Review** inbox instead of creating things blindly. Triage works as
+usual: `[OWN]` creates a task (a `reminder` keeps its time of day and the task is
+mirrored to Superlist), `[MEETING]` creates a calendar event with the date,
+time and place found in the note.
+
+Re-sending the same note is safe: every action has the idempotency key
+`<sourceId>:<index>`.
+
+```bash
+curl -X POST http://localhost:3000/api/ingest/notes \
+  -H "Content-Type: application/json" \
+  -H "Authorization: Bearer YOUR_API_SECRET_KEY" \
+  -d '{
+    "sourceId": "rm-3f9a1c",
+    "title": "Reunión proveedor",
+    "summary": "Hablamos de precios",
+    "notePath": "Journal-RM/2026-12-16-reunion-proveedor.md",
+    "origin": "REMARKABLE",
+    "actions": [
+      { "kind": "task",     "text": "Pedir presupuesto", "date": "2026-12-20" },
+      { "kind": "reminder", "text": "Llamar a Ana", "date": "2026-12-18", "time": "09:30" },
+      { "kind": "event",    "text": "Dentista", "date": "2026-12-22", "time": "10:00", "endTime": "10:45" }
+    ]
+  }'
+```
+
+Dates are `YYYY-MM-DD`, times `HH:MM`; invalid actions are reported in
+`warnings` and the rest are kept. Validation checks:
+`scripts/verify-note-ingest.ts` (same `tsc` + `node` recipe as the other
+`verify-*` scripts).
+
+---
+
 ## Local Development (Without Docker)
 
 If you have a local PostgreSQL instance running:

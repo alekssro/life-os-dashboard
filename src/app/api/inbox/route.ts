@@ -6,6 +6,7 @@ import { parseFlexibleDate, withCalendarDueDate } from '@/lib/date';
 import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
 import { pushSuperlistTaskMove } from '@/lib/superlistWrite';
+import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
 
 interface SuperlistInboxMetadata {
   superlistId?: string;
@@ -13,6 +14,13 @@ interface SuperlistInboxMetadata {
   url?: string | null;
   dueDate?: string | null;
   priority?: string;
+  /** Items from /api/ingest/notes: */
+  kind?: 'task' | 'reminder' | 'event';
+  date?: string | null;
+  startTime?: string | null;
+  endTime?: string | null;
+  location?: string | null;
+  reminderAt?: string | null;
 }
 
 function parseMetadata(raw: string | null): SuperlistInboxMetadata {
@@ -104,9 +112,32 @@ export async function POST(req: NextRequest) {
         ...(superlistId ? { superlistId, superlistListId, superlistUrl, source: 'SUPERLIST' as const } : {}),
       };
 
+      const isNoteAction = inboxItem.source === 'NOTE_INGEST';
       const task = existingTask
         ? await prisma.task.update({ where: { id: existingTask.id }, data: taskData })
-        : await prisma.task.create({ data: taskData });
+        : await prisma.task.create({
+            data: {
+              ...taskData,
+              // A reminder extracted from a note keeps its time-of-day.
+              ...(meta.reminderAt ? { reminderAt: meta.reminderAt } : {}),
+              ...(isNoteAction ? { source: 'NOTE_INGEST' } : {}),
+            },
+          });
+
+      // Tasks that did not come from Superlist are created there too (non-fatal),
+      // so a task accepted from the Inbox is not stranded in Life OS only.
+      if (!existingTask && !superlistId) {
+        await mirrorNewTaskToSuperlist({
+          taskId: task.id,
+          title: task.title,
+          notes: task.notes,
+          dueDate: task.dueDate,
+          priority: task.priority,
+          domainId: task.domainId,
+          superlistId: task.superlistId,
+          source: task.source,
+        }).catch((e) => console.error('Superlist mirror error:', e));
+      }
 
       await prisma.inboxItem.update({
         where: { id },
@@ -127,12 +158,16 @@ export async function POST(req: NextRequest) {
         },
       });
     } else if (action === 'MEETING') {
-      // Create Schedule Event
+      // Create Schedule Event (events extracted from notes keep their date/time)
+      const eventDate = (meta.date ? parseFlexibleDate(meta.date) : null) ?? new Date();
       await prisma.scheduleEvent.create({
         data: {
           title: inboxItem.title,
           notes: inboxItem.rawContent,
-          date: new Date(),
+          date: eventDate,
+          startTime: meta.startTime || null,
+          endTime: meta.endTime || null,
+          location: meta.location || null,
         },
       });
     } else if (action === 'BRAINSTORM') {
