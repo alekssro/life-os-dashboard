@@ -321,7 +321,10 @@ curl -X POST -H "Authorization: Bearer $API_SECRET_KEY" http://localhost:3000/ap
 
 To make HA changes show up immediately instead of waiting for the next tick,
 add a `rest_command` to Home Assistant's `configuration.yaml` and an automation
-that calls it. `API_SECRET_KEY` is sent in the `x-api-key` header:
+that calls it. `API_SECRET_KEY` is sent in the `x-api-key` header, read from the `LIFEOS_API_KEY`
+environment variable of the Home Assistant container (a default such as `unset`
+is required: without one, a missing variable makes Home Assistant reject the
+whole configuration):
 
 ```yaml
 rest_command:
@@ -329,7 +332,7 @@ rest_command:
     url: "https://life-os.example.com/api/integrations/homeassistant"
     method: POST
     headers:
-      x-api-key: !env_var LIFEOS_API_KEY ""
+      x-api-key: !env_var LIFEOS_API_KEY unset
     timeout: 30
 ```
 
