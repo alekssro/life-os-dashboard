@@ -319,18 +319,37 @@ curl -H "Authorization: Bearer $API_SECRET_KEY" http://localhost:3000/api/integr
 curl -X POST -H "Authorization: Bearer $API_SECRET_KEY" http://localhost:3000/api/integrations/homeassistant
 ```
 
-To make HA changes show up immediately, add an automation in Home Assistant
-(it needs a `rest_command` pointing at the POST above):
+To make HA changes show up immediately instead of waiting for the next tick,
+add a `rest_command` to Home Assistant's `configuration.yaml` and an automation
+that calls it. `API_SECRET_KEY` is sent in the `x-api-key` header:
 
 ```yaml
+rest_command:
+  lifeos_sync:
+    url: "https://life-os.example.com/api/integrations/homeassistant"
+    method: POST
+    headers:
+      x-api-key: !env_var LIFEOS_API_KEY ""
+    timeout: 30
+```
+
+```yaml
+alias: Life OS - sync todo
 triggers:
+  - trigger: todo.item_added
+    target: { entity_id: todo.life_os }
   - trigger: todo.item_completed
     target: { entity_id: todo.life_os }
-  - trigger: todo.item_added
+  - trigger: todo.item_removed
     target: { entity_id: todo.life_os }
 actions:
   - action: rest_command.lifeos_sync
+mode: queued
+max: 5
 ```
+
+A sync that overlaps with a running one answers `502` with
+`"A sync is already running"`; that is harmless, the next tick converges.
 
 ### Verification
 
