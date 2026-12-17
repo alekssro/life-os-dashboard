@@ -116,7 +116,7 @@ model Task {
   isRecurring    Boolean      @default(false)
   recurrenceRule String?      // e.g. "DAILY", "WEEKLY", "MONTHLY"
   completedAt    DateTime?
-  source         String       @default("MANUAL") // MANUAL, SUPERLIST, QUICK_CAPTURE
+  source         String       @default("MANUAL") // MANUAL, SUPERLIST, QUICK_CAPTURE, HOME_ASSISTANT, NOTE_INGEST
   superlistId    String?      @unique            // Superlist task UUID
   superlistListId String?                        // Superlist list UUID this task belongs to
   superlistUrl   String?                         // Direct Superlist link
@@ -124,6 +124,7 @@ model Task {
   domain         Domain?      @relation(fields: [domainId], references: [id], onDelete: SetNull)
   projectId      String?
   project        Project?     @relation(fields: [projectId], references: [id], onDelete: SetNull)
+  haLink         HaTodoLink?
   createdAt      DateTime     @default(now())
   updatedAt      DateTime     @updatedAt
 
@@ -133,6 +134,21 @@ model Task {
   @@index([domainId])
   @@index([projectId])
   @@map("tasks")
+}
+
+/// Last observed state of the Home Assistant `todo.*` item that mirrors a task.
+/// Lets the sync tell "the user completed it in HA" apart from "we completed it".
+model HaTodoLink {
+  id        String   @id @default(uuid())
+  taskId    String   @unique
+  task      Task     @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  itemUid   String?
+  /// needs_action | completed | removed (user deleted it in HA: never re-add)
+  haStatus  String   @default("needs_action")
+  syncedAt  DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@map("ha_todo_links")
 }
 
 model ConnectedCalendar {
