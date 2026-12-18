@@ -48,7 +48,7 @@ export default function HomePage() {
       setIsCaptureOpen(true);
     }
 
-    if (params.has('superlist')) {
+    if (params.has('superlist') || params.has('gcal')) {
       setIsSettingsOpen(true);
     }
   }, []);

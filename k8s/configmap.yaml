@@ -24,3 +24,5 @@ data:
   SUPERLIST_AUTOSYNC_SECONDS: "300"
   # Obsidian notes-bridge (alekssro/notes-bridge)
   NOTES_BRIDGE_URL: ""
+  # Optional public callback override for Google Calendar OAuth
+  GOOGLE_REDIRECT_URI: ""

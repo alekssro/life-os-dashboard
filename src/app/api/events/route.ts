@@ -3,6 +3,7 @@ export const dynamic = 'force-dynamic';
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { appDayStart, parseFlexibleDate, serializeDueDate } from '@/lib/date';
+import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
 
 export async function GET(req: NextRequest) {
   const { searchParams } = new URL(req.url);
@@ -59,6 +60,19 @@ export async function POST(req: NextRequest) {
         domain: true,
       },
     });
+
+    await mirrorNewEventToGoogleCalendar({
+      eventId: event.id,
+      title: event.title,
+      date: event.date,
+      startTime: event.startTime,
+      endTime: event.endTime,
+      location: event.location,
+      notes: event.notes,
+      externalId: event.externalId,
+      source: event.source,
+    }).catch((e) => console.error('Google Calendar mirror error:', e));
+
     return NextResponse.json({ ...event, date: serializeDueDate(event.date) }, { status: 201 });
   } catch (error) {
     return NextResponse.json({ error: 'Failed to create event' }, { status: 500 });
