@@ -1,4 +1,4 @@
-const CACHE_NAME = 'life-os-v3';
+const CACHE_NAME = 'life-os-v4';
 const OFFLINE_URL = '/offline.html';
 const API_CACHE_NAME = 'life-os-api-v1';
 

@@ -32,7 +32,8 @@ export default function RootLayout({
         <meta name="apple-mobile-web-app-capable" content="yes" />
         <meta name="apple-mobile-web-app-status-bar-style" content="default" />
         <meta name="apple-mobile-web-app-title" content="Life OS" />
-        <meta name="theme-color" content="#4A6FA5" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#FAF6F0" media="(prefers-color-scheme: light)" />
+        <meta name="theme-color" content="#0F1115" media="(prefers-color-scheme: dark)" />
       </head>
       <body className="min-h-screen">
         <ThemeProvider>
