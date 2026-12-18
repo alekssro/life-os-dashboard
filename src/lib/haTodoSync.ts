@@ -55,12 +55,20 @@ function readOptions(): PlanOptions {
   };
 }
 
-let running = false;
+// Next.js production builds may load instrumentation.ts and API routes in separate
+// module instances, so store the single-flight lock on globalThis.
+const globalSyncState = globalThis as unknown as {
+  __lifeOsHaSyncInFlight?: Promise<HaSyncSummary> | null;
+  __lifeOsHaSyncRerunRequested?: boolean;
+};
 
-export async function runHaTodoSync(): Promise<HaSyncSummary> {
-  const summary: HaSyncSummary = {
+const MAX_COALESCED_RERUNS = 2;
+
+function newSummary(entity?: string): HaSyncSummary {
+  return {
     ok: false,
     at: new Date().toISOString(),
+    ...(entity ? { entity } : {}),
     added: 0,
     updated: 0,
     removed: 0,
@@ -68,29 +76,52 @@ export async function runHaTodoSync(): Promise<HaSyncSummary> {
     imported: 0,
     errors: [],
   };
+}
 
-  const cfg = getHaConfig();
-  if (!cfg) {
-    summary.errors.push('HA_URL / HA_TOKEN not configured');
-    return summary;
-  }
-  summary.entity = cfg.entity;
-
-  if (running) {
-    summary.errors.push('A sync is already running');
-    return summary;
-  }
-  running = true;
+async function executeSingleSync(cfg: HaConfig): Promise<HaSyncSummary> {
+  const summary = newSummary(cfg.entity);
   try {
     await reconcile(cfg, summary);
     summary.ok = summary.errors.length === 0;
   } catch (e) {
     summary.errors.push((e as Error).message);
   } finally {
-    running = false;
     await setSetting(HA_LAST_SYNC_KEY, JSON.stringify(summary)).catch(() => undefined);
   }
   return summary;
+}
+
+export async function runHaTodoSync(): Promise<HaSyncSummary> {
+  const cfg = getHaConfig();
+  if (!cfg) {
+    const summary = newSummary();
+    summary.errors.push('HA_URL / HA_TOKEN not configured');
+    return summary;
+  }
+
+  if (globalSyncState.__lifeOsHaSyncInFlight) {
+    globalSyncState.__lifeOsHaSyncRerunRequested = true;
+    return globalSyncState.__lifeOsHaSyncInFlight;
+  }
+
+  const runLoop = (async (): Promise<HaSyncSummary> => {
+    let last = await executeSingleSync(cfg);
+    let reruns = 0;
+    while (globalSyncState.__lifeOsHaSyncRerunRequested && reruns < MAX_COALESCED_RERUNS) {
+      globalSyncState.__lifeOsHaSyncRerunRequested = false;
+      reruns++;
+      last = await executeSingleSync(cfg);
+    }
+    return last;
+  })();
+
+  globalSyncState.__lifeOsHaSyncInFlight = runLoop;
+  try {
+    return await runLoop;
+  } finally {
+    globalSyncState.__lifeOsHaSyncInFlight = null;
+    globalSyncState.__lifeOsHaSyncRerunRequested = false;
+  }
 }
 
 async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
@@ -160,6 +191,7 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
   }
 
   // 2. Mutations on the dashboard (HA -> dashboard).
+  const importedTaskIds: string[] = [];
   for (const a of plan.actions) {
     try {
       if (a.type === 'dash_complete') {
@@ -173,8 +205,11 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
         }
         summary.completedInDashboard++;
       } else if (a.type === 'dash_import') {
-        await importHaItem(cfg, a.item);
-        summary.imported++;
+        const imported = await importHaItem(cfg, a.item);
+        if (imported) {
+          importedTaskIds.push(imported.taskId);
+          if (imported.created) summary.imported++;
+        }
       }
     } catch (e) {
       fail(a.type, e);
@@ -190,12 +225,15 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
     if (id && !freshByTask.has(id)) freshByTask.set(id, item);
   }
 
-  for (const t of tasks) {
-    const item = freshByTask.get(t.id);
+  const taskIdsToPersist = Array.from(
+    new Set<string>([...tasks.map((t) => t.id), ...importedTaskIds])
+  );
+  for (const taskId of taskIdsToPersist) {
+    const item = freshByTask.get(taskId);
     if (item) {
       await prisma.haTodoLink.upsert({
-        where: { taskId: t.id },
-        create: { taskId: t.id, itemUid: item.uid, haStatus: item.status },
+        where: { taskId },
+        create: { taskId, itemUid: item.uid, haStatus: item.status },
         update: { itemUid: item.uid, haStatus: item.status, syncedAt: new Date() },
       });
     }
@@ -228,7 +266,26 @@ function matchDomainId(
 }
 
 /** Phase B: an item created in HA (voice, UI) becomes a parsed dashboard task, mirrored to Superlist. */
-async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
+async function importHaItem(
+  cfg: HaConfig,
+  item: HaItem
+): Promise<{ taskId: string; created: boolean } | null> {
+  // Idempotency guard: if this HA item uid is already linked to a task, restore
+  // its identity marker instead of importing a duplicate.
+  const existingLink = await prisma.haTodoLink.findFirst({
+    where: { itemUid: item.uid },
+    include: { task: true },
+  });
+  if (existingLink?.task) {
+    const existingUrl =
+      existingLink.task.superlistUrl ??
+      buildSuperlistTaskUrl(existingLink.task.superlistListId, existingLink.task.superlistId);
+    await haUpdateTodoItem(cfg, item.uid, {
+      description: buildDescription(existingLink.task.notes, existingLink.taskId, existingUrl),
+    });
+    return { taskId: existingLink.taskId, created: false };
+  }
+
   const allDomains = await prisma.domain.findMany({ select: { id: true, name: true } });
 
   let parsed: ParsedCapture | null = null;
@@ -248,6 +305,7 @@ async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
   const domainId = matchDomainId(parsed?.domain_hint, allDomains);
   const notes = stripMarker(item.description) || null;
 
+  // Create Task and HaTodoLink atomically so concurrent ticks cannot re-import the same uid.
   const task = await prisma.task.create({
     data: {
       title,
@@ -259,14 +317,33 @@ async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
       dueTime,
       domainId,
       source: 'HOME_ASSISTANT',
+      haLink: {
+        create: {
+          itemUid: item.uid,
+          haStatus: item.status,
+        },
+      },
     },
   });
+
+  // Stamp the identity marker (and cleaned title/due) immediately BEFORE calling Superlist.
+  const desiredDue = desiredHaDue(dueIso, dueTime);
+  const initialPatch: { rename?: string; due?: string | null; description?: string } = {
+    description: buildDescription(task.notes, task.id, null),
+  };
+  if (title !== item.summary) {
+    initialPatch.rename = title;
+  }
+  if (desiredDue && desiredDue !== item.due) {
+    initialPatch.due = desiredDue;
+  }
+  await haUpdateTodoItem(cfg, item.uid, initialPatch);
 
   await prisma.systemNotification.create({
     data: { title: 'Task imported from Home Assistant', message: task.title, type: 'TASK_CREATED' },
   });
 
-  // Push to Superlist (non-fatal), then read back its Superlist URL for the HA description.
+  // Push to Superlist (non-fatal), then update the HA description with the Superlist URL.
   await mirrorNewTaskToSuperlist({
     taskId: task.id,
     title: task.title,
@@ -286,18 +363,13 @@ async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
     updated?.superlistUrl ??
     buildSuperlistTaskUrl(updated?.superlistListId ?? null, updated?.superlistId ?? null);
 
-  // Stamp the identity marker (and cleaned title/due/link) so the next run recognises the item.
-  const desiredDue = desiredHaDue(dueIso, dueTime);
-  const patch: { rename?: string; due?: string | null; description?: string } = {
-    description: buildDescription(task.notes, task.id, superlistUrl),
-  };
-  if (title !== item.summary) {
-    patch.rename = title;
+  if (superlistUrl) {
+    await haUpdateTodoItem(cfg, item.uid, {
+      description: buildDescription(task.notes, task.id, superlistUrl),
+    });
   }
-  if (desiredDue && desiredDue !== item.due) {
-    patch.due = desiredDue;
-  }
-  await haUpdateTodoItem(cfg, item.uid, patch);
+
+  return { taskId: task.id, created: true };
 }
 
 export async function getLastHaSync(): Promise<HaSyncSummary | null> {
