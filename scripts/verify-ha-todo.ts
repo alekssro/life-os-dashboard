@@ -151,6 +151,9 @@ check('unmarked HA item imported when enabled', plan({ items: [free], options: {
   [{ type: 'dash_import', item: free }]);
 check('completed unmarked item is not imported',
   plan({ items: [{ ...free, status: 'completed' }], options: { importNew: true } }).actions, []);
+check('unmarked HA item already in links is not re-imported',
+  plan({ tasks: [], allIds: [T1], items: [free], links: [link({ taskId: T1, itemUid: 'v1' })], options: { importNew: true } }).actions,
+  []);
 
 // timed tasks (Calendar Card Pro due_datetime support)
 check('desiredHaDue date-only', desiredHaDue('2026-04-20', null), '2026-04-20');

@@ -177,6 +177,9 @@ export function planHaTodoSync(input: {
   const tombstone = new Set<string>();
 
   const linkByTask = new Map(links.map((l) => [l.taskId, l]));
+  const linkedUids = new Set(
+    links.map((l) => l.itemUid).filter((u): u is string => Boolean(u))
+  );
   const itemByUid = new Map(items.map((i) => [i.uid, i]));
   const itemByTask = new Map<string, HaItem>();
   for (const item of items) {
@@ -260,7 +263,7 @@ export function planHaTodoSync(input: {
       }
       continue; // known task outside the working set (e.g. old done task)
     }
-    if (options.importNew && item.status === 'needs_action') {
+    if (options.importNew && item.status === 'needs_action' && !linkedUids.has(item.uid)) {
       actions.push({ type: 'dash_import', item });
     }
   }
