@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import { EditTaskPanel } from '@/components/EditTaskPanel';
 import { Task, Domain } from '@/types';
@@ -10,9 +10,12 @@ interface EditTaskModalProps {
   domains: Domain[];
   isOpen: boolean;
   onClose: () => void;
-  onSave: (taskId: string, updates: any) => void;
+  onSave: (taskId: string, updates: any) => void | Promise<string | void>;
   /** Deletes the task (locally and in Superlist when it came from there). */
   onDelete?: (taskId: string) => void;
+  title?: string;
+  requireDomain?: boolean;
+  saveLabel?: string;
 }
 
 export function EditTaskModal({
@@ -22,7 +25,18 @@ export function EditTaskModal({
   onClose,
   onSave,
   onDelete,
+  title,
+  requireDomain,
+  saveLabel,
 }: EditTaskModalProps) {
+  const [error, setError] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+
+  useEffect(() => {
+    setError(null);
+    setIsSaving(false);
+  }, [isOpen, task?.id]);
+
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && isOpen) {
@@ -45,7 +59,7 @@ export function EditTaskModal({
         onClick={(e) => e.stopPropagation()}
       >
         <div className="flex items-center justify-between pb-3 mb-4 border-b border-[var(--paper-border)]">
-          <h2 className="text-base font-bold text-[var(--paper-text)]">Edit Task</h2>
+          <h2 className="text-base font-bold text-[var(--paper-text)]">{title || 'Edit Task'}</h2>
           <button
             onClick={onClose}
             className="p-1 rounded-lg text-[var(--paper-muted)] hover:text-[var(--paper-text)] hover:bg-[var(--paper-card-subtle)] transition"
@@ -57,9 +71,23 @@ export function EditTaskModal({
         <EditTaskPanel
           task={task}
           domains={domains}
-          onSave={(updates) => {
-            onSave(task.id, updates);
-            onClose();
+          requireDomain={requireDomain}
+          saveLabel={saveLabel}
+          error={error}
+          isSaving={isSaving}
+          onSave={async (updates) => {
+            setIsSaving(true);
+            setError(null);
+            try {
+              const err = await onSave(task.id, updates);
+              if (typeof err === 'string' && err) {
+                setError(err);
+                return;
+              }
+              onClose();
+            } finally {
+              setIsSaving(false);
+            }
           }}
           onCancel={onClose}
           onDelete={onDelete ? () => onDelete(task.id) : undefined}

@@ -2,13 +2,35 @@ export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseFlexibleDate, withCalendarDueDate } from '@/lib/date';
+import { parseFlexibleDate, serializeDueDate, withCalendarDueDate } from '@/lib/date';
 import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
-import { pushSuperlistTaskMove } from '@/lib/superlistWrite';
+import { pushSuperlistTaskMove, pushSuperlistUpdate } from '@/lib/superlistWrite';
+import type { UpdateSuperlistTaskArgs } from '@/lib/superlistSync';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
 import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
 import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
+
+const REMINDER_SLOTS = ['MORNING', 'AFTERNOON', 'EVENING'];
+
+function normalizeReminder(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const raw = value.trim();
+  if (!raw) return null;
+
+  const upper = raw.toUpperCase();
+  if (upper === 'NONE' || REMINDER_SLOTS.includes(upper)) return upper;
+
+  const time = raw.match(/^(\d{1,2}):(\d{2})$/);
+  if (time) {
+    const hours = Number(time[1]);
+    const minutes = Number(time[2]);
+    if (hours <= 23 && minutes <= 59) {
+      return `${String(hours).padStart(2, '0')}:${time[2]}`;
+    }
+  }
+  return null;
+}
 
 interface SuperlistInboxMetadata {
   superlistId?: string;
@@ -47,7 +69,7 @@ export async function GET() {
 
 export async function POST(req: NextRequest) {
   try {
-    const { id, action, targetDomainId } = await req.json();
+    const { id, action, targetDomainId, taskUpdates } = await req.json();
 
     const inboxItem = await prisma.inboxItem.findUnique({
       where: { id },
@@ -69,14 +91,17 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'OWN') {
-      if (superlistId && !targetDomainId) {
+      const hasSourceSuperlist = Boolean(superlistId);
+      const domainId =
+        (taskUpdates?.domainId !== undefined ? taskUpdates.domainId : targetDomainId) || null;
+
+      if (hasSourceSuperlist && !domainId) {
         return NextResponse.json(
           { error: 'Pick a domain for this task — it will be filed under that list in Superlist.' },
           { status: 400 }
         );
       }
 
-      const domainId = targetDomainId || null;
       let superlistListId: string | null = null;
       let superlistUrl: string | null = null;
       let superlistWarning: string | undefined;
@@ -95,33 +120,105 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      const existingTask = superlistId
-        ? await prisma.task.findUnique({ where: { superlistId } })
+      const effectiveSuperlistId = superlistId || taskUpdates?.superlistId || null;
+
+      const existingTask = effectiveSuperlistId
+        ? await prisma.task.findUnique({ where: { superlistId: effectiveSuperlistId } })
         : null;
 
-      const dueDate = meta.dueDate ? parseFlexibleDate(meta.dueDate) : null;
+      const title =
+        (typeof taskUpdates?.title === 'string' && taskUpdates.title.trim()) || inboxItem.title;
+      const notes =
+        taskUpdates?.notes !== undefined
+          ? typeof taskUpdates.notes === 'string'
+            ? taskUpdates.notes.trim() || null
+            : null
+          : inboxItem.rawContent;
+
+      let dueDate: Date | null = null;
+      if (taskUpdates?.dueDate !== undefined) {
+        if (typeof taskUpdates.dueDate === 'string' && taskUpdates.dueDate.trim()) {
+          const parsed = parseFlexibleDate(taskUpdates.dueDate);
+          if (!parsed) {
+            return NextResponse.json(
+              { error: 'Invalid due date. Use dd/mm/yyyy.' },
+              { status: 400 }
+            );
+          }
+          dueDate = parsed;
+        } else {
+          dueDate = null;
+        }
+      } else {
+        const fallbackDate = meta.dueDate || meta.date;
+        dueDate = fallbackDate ? parseFlexibleDate(fallbackDate) : null;
+      }
+
+      const isTop3 = taskUpdates?.isTop3 !== undefined ? Boolean(taskUpdates.isTop3) : false;
+      const recurrenceRule =
+        typeof taskUpdates?.recurrenceRule === 'string' && taskUpdates.recurrenceRule.trim()
+          ? taskUpdates.recurrenceRule.trim()
+          : null;
+      const isRecurring = Boolean(recurrenceRule || taskUpdates?.isRecurring);
+      const reminderAt =
+        taskUpdates?.reminderAt !== undefined
+          ? normalizeReminder(taskUpdates.reminderAt)
+          : meta.reminderAt
+            ? normalizeReminder(meta.reminderAt)
+            : null;
+      const finalSuperlistListId =
+        superlistListId || taskUpdates?.superlistListId || meta.listId || null;
+      const finalSuperlistUrl = superlistUrl || taskUpdates?.superlistUrl || meta.url || null;
+      const source = effectiveSuperlistId
+        ? 'SUPERLIST'
+        : inboxItem.source === 'NOTE_INGEST'
+          ? 'NOTE_INGEST'
+          : taskUpdates?.source === 'SUPERLIST'
+            ? 'SUPERLIST'
+            : 'MANUAL';
 
       const taskData = {
-        title: inboxItem.title,
-        notes: inboxItem.rawContent,
+        title,
+        notes,
         status: 'TODO' as const,
         domainId,
         dueDate,
-        ...(superlistId ? { superlistId, superlistListId, superlistUrl, source: 'SUPERLIST' as const } : {}),
+        isTop3,
+        isRecurring,
+        recurrenceRule,
+        reminderAt,
+        superlistId: effectiveSuperlistId,
+        superlistListId: finalSuperlistListId,
+        superlistUrl: finalSuperlistUrl,
+        source,
       };
 
-      const isNoteAction = inboxItem.source === 'NOTE_INGEST';
       const task = existingTask
         ? await prisma.task.update({ where: { id: existingTask.id }, data: taskData })
-        : await prisma.task.create({
-            data: {
-              ...taskData,
-              ...(meta.reminderAt ? { reminderAt: meta.reminderAt } : {}),
-              ...(isNoteAction ? { source: 'NOTE_INGEST' } : {}),
-            },
-          });
+        : await prisma.task.create({ data: taskData });
 
-      if (!existingTask && !superlistId) {
+      if (hasSourceSuperlist && superlistId) {
+        const updateArgs: UpdateSuperlistTaskArgs = { task_uuid: superlistId };
+        if (title !== inboxItem.title) {
+          updateArgs.title = title;
+        }
+        if ((notes || null) !== (inboxItem.rawContent || null)) {
+          updateArgs.notes = notes;
+        }
+        const prevDue = meta.dueDate ? serializeDueDate(parseFlexibleDate(meta.dueDate)) : null;
+        const nextDue = serializeDueDate(dueDate);
+        if (nextDue !== prevDue) {
+          updateArgs.due_date = nextDue;
+        }
+        if (Object.keys(updateArgs).length > 1) {
+          const updated = await pushSuperlistUpdate(superlistId, updateArgs);
+          if (!updated.ok) {
+            console.warn(`Superlist update push failed for triaged task ${task.id}: ${updated.error}`);
+          }
+        }
+      }
+
+      if (!existingTask && !effectiveSuperlistId) {
         await mirrorNewTaskToSuperlist({
           taskId: task.id,
           title: task.title,
@@ -139,7 +236,12 @@ export async function POST(req: NextRequest) {
         data: { status: 'TRIAGED', suggestedDomain: domainId },
       });
 
-      return NextResponse.json({ success: true, action, task: withCalendarDueDate(task), superlistWarning });
+      return NextResponse.json({
+        success: true,
+        action,
+        task: withCalendarDueDate(task),
+        superlistWarning,
+      });
     }
 
     if (action === 'NOTE') {

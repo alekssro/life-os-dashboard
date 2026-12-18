@@ -23,9 +23,23 @@ interface EditTaskPanelProps {
   onCancel: () => void;
   /** When provided, the panel offers a delete action. */
   onDelete?: () => void;
+  requireDomain?: boolean;
+  saveLabel?: string;
+  error?: string | null;
+  isSaving?: boolean;
 }
 
-export function EditTaskPanel({ task, domains, onSave, onCancel, onDelete }: EditTaskPanelProps) {
+export function EditTaskPanel({
+  task,
+  domains,
+  onSave,
+  onCancel,
+  onDelete,
+  requireDomain,
+  saveLabel,
+  error,
+  isSaving,
+}: EditTaskPanelProps) {
   const [title, setTitle] = useState(task.title);
   const [domainId, setDomainId] = useState(task.domainId || '');
   const [dueDate, setDueDate] = useState(task.dueDate ? toISODate(task.dueDate) : '');
@@ -88,9 +102,10 @@ export function EditTaskPanel({ task, domains, onSave, onCancel, onDelete }: Edi
         <select
           value={domainId}
           onChange={(e) => setDomainId(e.target.value)}
+          required={requireDomain}
           className="bg-[var(--paper-card-subtle)] text-[var(--paper-text)] px-2.5 py-1 rounded border border-[var(--paper-border)] text-xs font-mono flex-1 min-w-[120px]"
         >
-          <option value="">No Domain</option>
+          <option value="">{requireDomain ? 'Select a Domain (required)…' : 'No Domain'}</option>
           {domains.map((d) => (
             <option key={d.id} value={d.id}>
               {d.name}
@@ -186,6 +201,12 @@ export function EditTaskPanel({ task, domains, onSave, onCancel, onDelete }: Edi
         />
       </div>
 
+      {error && (
+        <div className="p-2 rounded border border-red-500/40 bg-red-500/5 text-xs font-mono text-red-600">
+          {error}
+        </div>
+      )}
+
       <div className="flex items-center justify-between gap-2">
         {onDelete && (
           <button
@@ -207,9 +228,10 @@ export function EditTaskPanel({ task, domains, onSave, onCancel, onDelete }: Edi
         </button>
         <button
           type="submit"
-          className="flex items-center gap-1 px-3 py-1 rounded bg-[var(--paper-accent)] text-white text-xs font-mono"
+          disabled={isSaving}
+          className="flex items-center gap-1 px-3 py-1 rounded bg-[var(--paper-accent)] text-white text-xs font-mono disabled:opacity-50"
         >
-          <Check className="w-3 h-3" /> Save
+          <Check className="w-3 h-3" /> {isSaving ? 'Saving…' : saveLabel || 'Save'}
         </button>
         </div>
       </div>
