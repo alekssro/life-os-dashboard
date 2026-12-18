@@ -1,9 +1,10 @@
-const CACHE_NAME = 'life-os-v2';
+const CACHE_NAME = 'life-os-v3';
 const OFFLINE_URL = '/offline.html';
 const API_CACHE_NAME = 'life-os-api-v1';
 
 const STATIC_ASSETS = [
   '/',
+  '/capture',
   '/offline.html',
   '/icon.png',
   '/icon.svg',
@@ -132,7 +133,7 @@ async function handleRequest(request) {
   if (request.mode === 'navigate') {
     try {
       const response = await fetch(request);
-      if (response.ok) {
+      if (response.ok && !url.search) {
         const cache = await caches.open(CACHE_NAME);
         cache.put(request, response.clone());
       }

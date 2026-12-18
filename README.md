@@ -6,26 +6,24 @@ A personal operations dashboard and life management system inspired by the case-
 
 ## Key Features
 
-1. **Today Briefing & Attention Engine**
-   - **Top 3 Daily Focus**: Star tasks from your master queue to focus your day.
-   - **Attention / Slipping Engine**: Automatically surfaces quiet projects (no activity for 14+ days) and overdue tasks.
+1. **Today Briefing & Smart Triage**
+   - **Inline Quick Capture**: Keyboard-first capture bar on Today plus `Cmd+J` / `Cmd+K` modal.
+   - **Task Hub & Top 3 Focus**: Star tasks from your master queue to focus your day, filtered by context (`Work`, `Homelab`, `Personal`).
    - **Daily Routines**: Morning, Afternoon, and Evening habits with gentle resilience and streak tracking (avoiding streak guilt/burnout).
    - **Up Next Schedule**: Daily calendar and upcoming appointment agenda.
-   - **Resurfacing Widget**: Daily rotating quote, book highlight, or note.
-   - **Inbox Triage ("Needs Review")**: Quick 5-action triage: `[OWN]`, `[READING]`, `[MEETING]`, `[BRAINSTORM]`, and `[CLEAR]`.
+   - **Inbox Triage ("Needs Review")**: 1-tap triage for `[Task]`, `[Event]`, `[Note]`, and `[Clear]`.
 
-2. **Multi-Modal Quick Capture (`Cmd+J` / `Cmd+K`)**
-   - Keyboard quick-capture modal with natural language input.
-   - Web Audio voice recording memo right in the browser.
-   - iOS Shortcut & Apple Watch complication integration via `/api/capture`.
+2. **Multi-Modal Quick Capture (`Cmd+J` / `/capture`)**
+   - Keyboard quick-capture modal and dedicated full-screen `/capture` route.
+   - **Android / Pixel Web Share Target**: Share links, text, or articles from any Android app straight into `/capture`.
+   - **Pixel Watch & Home Assistant Assist**: Capture tasks via HA voice (Whisper) into `todo.life_os` or `POST /api/capture`.
    - Inbound Email Webhook at `/api/webhook/email` with automatic Gmail permalink generation.
 
-3. **Hybrid AI Engine (Local Open Source + Cloud)**
-   - **Local Ollama** (100% open source & private, running on your home server or local machine).
-   - **Google Gemini** (Ultra-fast, low-latency natural language triage).
-   - **Anthropic Claude** (Deep contextual entity extraction and project taxonomy routing).
-   - **OpenAI & Whisper** (Audio speech-to-text and reasoning).
-   - **Deterministic Offline Fallback**: Rule-based regex parser that functions with zero cloud dependencies or missing API keys.
+3. **Bilingual Smart Router (Local Ollama + Offline Fallback)**
+   - **Local Ollama** (100% open source & private, bilingual Spanish + English with live domain and date context).
+   - **Smart Auto-File with Safety Net**: Unambiguous tasks, events, and notes route automatically; ambiguous or multi-item dumps go to **Needs Review**.
+   - **Cloud LLMs** (Gemini, Claude, OpenAI) optionally supported.
+   - **Deterministic Bilingual Fallback**: ES/EN rule-based parser that functions with zero cloud dependencies or missing API keys.
 
 4. **Multi-Theme Engine (E-Paper / E-Ink Tablet Optimized)**
    - **Warm Paper**: Warm cream paper aesthetic (`#FAF6F0`) with terracotta accents.
@@ -33,18 +31,11 @@ A personal operations dashboard and life management system inspired by the case-
    - **Daylight**: Crisp minimal slate & white for desktop and mobile daylight use.
    - **Midnight OLED**: Deep black for mobile night use.
 
-5. **E-Paper Terminal Mode (`/epaper`)**
-   - Dedicated route rendering a strict 800×480, non-scrollable, pure-monochrome (`#000000` on `#FFFFFF`) glance panel for e-paper terminals and reTerminal-style kiosks — served outside the main app shell so the desktop UI is untouched.
-   - Essential items only: current focus, top priority tasks, next events, and today's habits.
-   - Physical function keys map to system actions: **F1** forces a full sync (Superlist + calendar), **F2** cycles the focus context (ALL → WORK → HOMELAB → HOME), **F3** focuses the scratchpad buffer (Enter captures it through `/api/capture`).
-   - 10-second clock, 5-minute data poll, offline-capable via the service worker.
-
-6. **Integrated Modules**
+5. **Integrated Modules**
    - **Tasks**: Full task management with domain filtering, recurring schedules (`↺ WEEKLY`, `↺ MONTHLY`), and due dates.
    - **Routines**: Morning, Afternoon, and Evening anchors.
-   - **Content Pipeline**: Video and article kanban pipeline (Idea → Scripting → Recording → Editing → Published).
-   - **Library & Quotes**: Highlights and daily resurfacing engine.
-   - **Domains**: High-level life buckets (Work, Content, Home, Health, Finance).
+   - **Domains**: High-level life buckets synced with Superlist lists.
+   - **Obsidian Notes Bridge (`NOTES_BRIDGE_URL`)**: Forwards note captures to `alekssro/notes-bridge` (or queues them in Needs Review until configured).
 
 ### Streaks follow the habit's own rhythm
 
@@ -122,18 +113,33 @@ Visit [http://localhost:3000](http://localhost:3000) in your browser.
 
 ## Quick Capture Integration
 
-### iOS Shortcut / Apple Watch Setup
+### Pixel (PWA Web Share Target) & `/capture`
 
-1. Open the **Shortcuts** app on iOS / macOS / watchOS.
-2. Add the **"Dictate Text"** action.
-3. Add the **"Get Contents of URL"** action:
-   - **URL**: `https://your-domain.com/api/capture`
-   - **Method**: `POST`
-   - **Headers**:
-     - `Content-Type`: `application/json`
-     - `Authorization`: `Bearer YOUR_API_SECRET_KEY`
-   - **Request Body**: JSON
-     - `text`: `[Dictated Text]`
+1. Install the Life OS PWA in Chrome on Android / Pixel.
+2. Share any link, text, or article from Android directly to **Life OS** — it opens `/capture` pre-filled for 1-tap routing.
+
+### Pixel Watch & Home Assistant Assist (Voice)
+
+1. Use the Home Assistant app on Pixel Watch with HA Assist (backed by your Whisper server) to add items to `todo.life_os` (imported when `HA_IMPORT_NEW_ITEMS=true`).
+2. Or call `POST /api/capture` from a Home Assistant `rest_command` with `Authorization: Bearer YOUR_API_SECRET_KEY` for bilingual ES/EN task, event, and note routing.
+
+### Obsidian Notes Bridge (`alekssro/notes-bridge`)
+
+Set `NOTES_BRIDGE_URL` (and optional `NOTES_BRIDGE_TOKEN`, defaulting to `API_SECRET_KEY`) to forward `NOTE` captures to `POST <NOTES_BRIDGE_URL>/notes`:
+
+```json
+{
+  "title": "Idea para el homelab",
+  "content": "Probar nuevo nodo...",
+  "tags": ["homelab"],
+  "target": "daily",
+  "source": "QUICK_CAPTURE",
+  "url": null,
+  "createdAt": "2026-12-18T12:00:00.000Z"
+}
+```
+
+When `NOTES_BRIDGE_URL` is unset or unreachable, notes queue safely in **Needs Review**.
 
 ### cURL Test Command
 

@@ -1,24 +1,23 @@
 'use client';
 
 import React, { useState, useEffect } from 'react';
-import { Sidebar } from '@/components/Sidebar';
+import { Sidebar, NavItem } from '@/components/Sidebar';
 import { BottomNav } from '@/components/BottomNav';
 import { TodayDashboard } from '@/components/views/TodayDashboard';
 import { TasksView } from '@/components/views/TasksView';
 import { RoutinesView } from '@/components/views/RoutinesView';
-import { LibraryView } from '@/components/views/LibraryView';
 import { DomainsView } from '@/components/views/DomainsView';
-import { WeeklyReviewView } from '@/components/views/WeeklyReviewView';
 import { CaptureModal, CaptureType } from '@/components/CaptureModal';
 import { SettingsModal } from '@/components/SettingsModal';
 import { useSuperlistSync } from '@/hooks/useSuperlistSync';
 
+const VALID_VIEWS: NavItem[] = ['today', 'tasks', 'routines', 'domains'];
+
 export default function HomePage() {
-  const [currentView, setCurrentView] = useState<'today' | 'tasks' | 'routines' | 'library' | 'domains' | 'weekly-review'>('today');
+  const [currentView, setCurrentView] = useState<NavItem>('today');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
   const [isCaptureOpen, setIsCaptureOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
-  const [slippingCount, setSlippingCount] = useState(0);
 
   // Initialize background polling & visibility management
   const { syncNow } = useSuperlistSync();
@@ -35,22 +34,20 @@ export default function HomePage() {
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, []);
 
-  // Fetch slipping count for attention badge
-  useEffect(() => {
-    fetch('/api/attention')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.slippingProjects) {
-          setSlippingCount(data.slippingProjects.length);
-        }
-      })
-      .catch(() => {});
-  }, []);
-
-  // After a Superlist OAuth login redirect, re-open the settings modal
+  // Support URL query params (?view=..., ?capture=true, ?superlist=...)
   useEffect(() => {
     if (typeof window === 'undefined') return;
     const params = new URLSearchParams(window.location.search);
+
+    const viewParam = params.get('view') as NavItem | null;
+    if (viewParam && VALID_VIEWS.includes(viewParam)) {
+      setCurrentView(viewParam);
+    }
+
+    if (params.get('capture') === 'true') {
+      setIsCaptureOpen(true);
+    }
+
     if (params.has('superlist')) {
       setIsSettingsOpen(true);
     }
@@ -80,7 +77,6 @@ export default function HomePage() {
           onOpenSettings={() => setIsSettingsOpen(true)}
           isCollapsed={isSidebarCollapsed}
           onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
-          slippingCount={slippingCount}
         />
       </aside>
 
@@ -92,9 +88,7 @@ export default function HomePage() {
           )}
           {currentView === 'tasks' && <TasksView />}
           {currentView === 'routines' && <RoutinesView />}
-          {currentView === 'library' && <LibraryView />}
           {currentView === 'domains' && <DomainsView />}
-          {currentView === 'weekly-review' && <WeeklyReviewView />}
         </main>
       </div>
 
@@ -104,7 +98,6 @@ export default function HomePage() {
         onSelectView={(v) => setCurrentView(v)}
         onOpenCapture={() => setIsCaptureOpen(true)}
         onOpenSettings={() => setIsSettingsOpen(true)}
-        slippingCount={slippingCount}
       />
 
       {/* Modals */}

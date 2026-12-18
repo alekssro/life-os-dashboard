@@ -1,7 +1,6 @@
 'use client';
 
 import {
-  BookOpen,
   CheckSquare,
   ChevronLeft,
   ChevronRight,
@@ -14,7 +13,6 @@ import {
   Repeat,
   Server,
   Settings,
-  ClipboardList,
   Zap,
 } from 'lucide-react';
 import React from 'react';
@@ -26,9 +24,7 @@ export type NavItem =
   | 'today'
   | 'tasks'
   | 'routines'
-  | 'library'
-  | 'domains'
-  | 'weekly-review';
+  | 'domains';
 
 interface SidebarProps {
   currentView: NavItem;
@@ -37,7 +33,6 @@ interface SidebarProps {
   onOpenSettings: () => void;
   isCollapsed: boolean;
   onToggleCollapse: () => void;
-  slippingCount?: number;
 }
 
 export function Sidebar({
@@ -47,18 +42,15 @@ export function Sidebar({
   onOpenSettings,
   isCollapsed,
   onToggleCollapse,
-  slippingCount = 0,
 }: SidebarProps) {
-  const navItems = [
-    { id: 'today' as NavItem, label: 'Today', icon: Flame, badge: slippingCount > 0 ? slippingCount : undefined },
-    { id: 'tasks' as NavItem, label: 'Tasks', icon: CheckSquare },
-    { id: 'routines' as NavItem, label: 'Habits', icon: Repeat },
-    { id: 'library' as NavItem, label: 'Library', icon: BookOpen },
-    { id: 'domains' as NavItem, label: 'Domains', icon: Layers },
-    { id: 'weekly-review' as NavItem, label: 'Weekly Review', icon: ClipboardList },
+  const navItems: { id: NavItem; label: string; icon: React.ElementType }[] = [
+    { id: 'today', label: 'Today', icon: Flame },
+    { id: 'tasks', label: 'Tasks', icon: CheckSquare },
+    { id: 'routines', label: 'Habits', icon: Repeat },
+    { id: 'domains', label: 'Domains', icon: Layers },
   ];
 
-  // Focus context + sync status (moved here from the top bar).
+  // Focus context + sync status
   const focusMode = useDashboardStore((s) => s.focusMode);
   const setFocusMode = useDashboardStore((s) => s.setFocusMode);
   const syncNow = useDashboardStore((s) => s.syncNow);
@@ -105,7 +97,7 @@ export function Sidebar({
         {/* Quick Capture Button */}
         <button
           onClick={onOpenCapture}
-          className={`w-full mb-6 flex items-center justify-center gap-2 py-2 px-3 rounded border border-[var(--paper-border-strong)] bg-[var(--paper-card)] hover:bg-[var(--paper-card-subtle)] text-[var(--paper-text)] font-mono text-xs transition-colors`}
+          className="w-full mb-6 flex items-center justify-center gap-2 py-2 px-3 rounded border border-[var(--paper-border-strong)] bg-[var(--paper-card)] hover:bg-[var(--paper-card-subtle)] text-[var(--paper-text)] font-mono text-xs transition-colors"
         >
           <Plus className="w-4 h-4 text-[var(--paper-accent)]" />
           {!isCollapsed && (
@@ -127,19 +119,15 @@ export function Sidebar({
               <button
                 key={item.id}
                 onClick={() => onSelectView(item.id)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded text-sm font-medium transition-colors ${isActive
+                className={`w-full flex items-center gap-3 px-3 py-2 rounded text-sm font-medium transition-colors ${
+                  isActive
                     ? 'bg-[var(--paper-card-subtle)] text-[var(--paper-text)] font-semibold border-l-2 border-[var(--paper-accent)]'
                     : 'text-[var(--paper-muted)] hover:text-[var(--paper-text)] hover:bg-[var(--paper-card-subtle)]'
-                  }`}
+                }`}
                 title={isCollapsed ? item.label : undefined}
               >
                 <Icon className={`w-4 h-4 shrink-0 ${isActive ? 'text-[var(--paper-accent)]' : ''}`} />
                 {!isCollapsed && <span className="flex-1 text-left">{item.label}</span>}
-                {!isCollapsed && item.badge && (
-                  <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--paper-accent)] text-white">
-                    {item.badge}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -191,7 +179,7 @@ export function Sidebar({
         {/* Settings button */}
         <button
           onClick={onOpenSettings}
-          className={`w-full flex items-center gap-3 px-3 py-2 rounded text-xs text-[var(--paper-muted)] hover:text-[var(--paper-text)] hover:bg-[var(--paper-card-subtle)]`}
+          className="w-full flex items-center gap-3 px-3 py-2 rounded text-xs text-[var(--paper-muted)] hover:text-[var(--paper-text)] hover:bg-[var(--paper-card-subtle)]"
         >
           <Settings className="w-4 h-4 shrink-0" />
           {!isCollapsed && <span>Settings & API</span>}

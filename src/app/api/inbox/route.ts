@@ -7,6 +7,7 @@ import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
 import { pushSuperlistTaskMove } from '@/lib/superlistWrite';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
+import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
 
 interface SuperlistInboxMetadata {
   superlistId?: string;
@@ -14,13 +15,15 @@ interface SuperlistInboxMetadata {
   url?: string | null;
   dueDate?: string | null;
   priority?: string;
-  /** Items from /api/ingest/notes: */
-  kind?: 'task' | 'reminder' | 'event';
+  /** Items from /api/ingest/notes and /api/capture: */
+  kind?: 'task' | 'reminder' | 'event' | 'note';
   date?: string | null;
   startTime?: string | null;
   endTime?: string | null;
   location?: string | null;
   reminderAt?: string | null;
+  tags?: string[] | null;
+  noteTarget?: NoteTarget | null;
 }
 
 function parseMetadata(raw: string | null): SuperlistInboxMetadata {
@@ -65,9 +68,6 @@ export async function POST(req: NextRequest) {
     }
 
     if (action === 'OWN') {
-      // A task that came from Superlist has no domain yet: the user must file
-      // it under one. That domain gets a Superlist list (created on demand) and
-      // the task is moved into it.
       if (superlistId && !targetDomainId) {
         return NextResponse.json(
           { error: 'Pick a domain for this task — it will be filed under that list in Superlist.' },
@@ -75,7 +75,7 @@ export async function POST(req: NextRequest) {
         );
       }
 
-      let domainId = targetDomainId || null;
+      const domainId = targetDomainId || null;
       let superlistListId: string | null = null;
       let superlistUrl: string | null = null;
       let superlistWarning: string | undefined;
@@ -94,13 +94,10 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      // Link the dashboard task to the Superlist task so later syncs update it.
       const existingTask = superlistId
         ? await prisma.task.findUnique({ where: { superlistId } })
         : null;
 
-      // Keep the due date the item already carried (Superlist inbox tasks
-      // arrive with one) — it must survive the triage.
       const dueDate = meta.dueDate ? parseFlexibleDate(meta.dueDate) : null;
 
       const taskData = {
@@ -118,14 +115,11 @@ export async function POST(req: NextRequest) {
         : await prisma.task.create({
             data: {
               ...taskData,
-              // A reminder extracted from a note keeps its time-of-day.
               ...(meta.reminderAt ? { reminderAt: meta.reminderAt } : {}),
               ...(isNoteAction ? { source: 'NOTE_INGEST' } : {}),
             },
           });
 
-      // Tasks that did not come from Superlist are created there too (non-fatal),
-      // so a task accepted from the Inbox is not stranded in Life OS only.
       if (!existingTask && !superlistId) {
         await mirrorNewTaskToSuperlist({
           taskId: task.id,
@@ -147,8 +141,32 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ success: true, action, task: withCalendarDueDate(task), superlistWarning });
     }
 
+    if (action === 'NOTE') {
+      const bridgeRes = await sendNoteToBridge({
+        title: inboxItem.title,
+        content: inboxItem.rawContent,
+        tags: Array.isArray(meta.tags) ? meta.tags : undefined,
+        target: meta.noteTarget || 'inbox',
+        url: meta.url || null,
+        source: 'INBOX_TRIAGE',
+      });
+
+      if (!bridgeRes.ok) {
+        return NextResponse.json(
+          { error: bridgeRes.error, unconfigured: bridgeRes.unconfigured },
+          { status: 503 }
+        );
+      }
+
+      await prisma.inboxItem.update({
+        where: { id },
+        data: { status: 'TRIAGED' },
+      });
+
+      return NextResponse.json({ success: true, action: 'NOTE', path: bridgeRes.path });
+    }
+
     if (action === 'READING') {
-      // Create Library Item
       await prisma.libraryItem.create({
         data: {
           title: inboxItem.title,
@@ -158,7 +176,6 @@ export async function POST(req: NextRequest) {
         },
       });
     } else if (action === 'MEETING') {
-      // Create Schedule Event (events extracted from notes keep their date/time)
       const eventDate = (meta.date ? parseFlexibleDate(meta.date) : null) ?? new Date();
       await prisma.scheduleEvent.create({
         data: {
@@ -171,7 +188,6 @@ export async function POST(req: NextRequest) {
         },
       });
     } else if (action === 'BRAINSTORM') {
-      // Create Content / Brainstorm item
       await prisma.contentItem.create({
         data: {
           title: inboxItem.title,
@@ -183,7 +199,6 @@ export async function POST(req: NextRequest) {
       });
     }
 
-    // Mark inbox item as TRIAGED
     await prisma.inboxItem.update({
       where: { id },
       data: { status: 'TRIAGED' },

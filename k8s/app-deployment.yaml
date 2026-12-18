@@ -59,6 +59,12 @@ spec:
                   name: lifeos-secrets
                   key: HA_TOKEN
                   optional: true
+            - name: NOTES_BRIDGE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: lifeos-secrets
+                  key: NOTES_BRIDGE_TOKEN
+                  optional: true
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:
