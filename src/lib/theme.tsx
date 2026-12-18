@@ -4,6 +4,31 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 
 export type ThemeType = 'system' | 'warm' | 'eink' | 'light' | 'dark';
 
+const THEME_COLORS: Record<'warm' | 'eink' | 'light' | 'dark', string> = {
+  warm: '#FAF6F0',
+  eink: '#FFFFFF',
+  light: '#F8FAFC',
+  dark: '#0F1115',
+};
+
+function syncThemeColor(resolved: 'warm' | 'eink' | 'light' | 'dark') {
+  if (typeof document === 'undefined') return;
+  const metas = document.head.querySelectorAll('meta[name="theme-color"]');
+  let target: HTMLMetaElement;
+  if (metas.length > 0) {
+    target = metas[0] as HTMLMetaElement;
+    target.removeAttribute('media');
+    for (let i = 1; i < metas.length; i++) {
+      metas[i].remove();
+    }
+  } else {
+    target = document.createElement('meta');
+    target.setAttribute('name', 'theme-color');
+    document.head.appendChild(target);
+  }
+  target.setAttribute('content', THEME_COLORS[resolved]);
+}
+
 interface ThemeContextType {
   theme: ThemeType;
   resolvedTheme: 'warm' | 'eink' | 'light' | 'dark';
@@ -46,18 +71,21 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     const saved = localStorage.getItem('lifeos_theme') as ThemeType | null;
     const initialTheme = saved && ['system', 'warm', 'eink', 'light', 'dark'].includes(saved) ? saved : 'system';
+    const resolved = resolveTheme(initialTheme);
     setThemeState(initialTheme);
-    setResolvedTheme(resolveTheme(initialTheme));
-    document.documentElement.dataset.theme = resolveTheme(initialTheme);
+    setResolvedTheme(resolved);
+    document.documentElement.dataset.theme = resolved;
+    syncThemeColor(resolved);
   }, []);
 
   useEffect(() => {
     const mediaQuery = window.matchMedia('(prefers-color-scheme: dark)');
     const handler = () => {
       if (theme === 'system') {
-        const newResolved = getSystemTheme();
+        const newResolved = resolveTheme('system');
         setResolvedTheme(newResolved);
         document.documentElement.dataset.theme = newResolved;
+        syncThemeColor(newResolved);
       }
     };
     mediaQuery.addEventListener('change', handler);
@@ -70,6 +98,7 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
     const resolved = resolveTheme(newTheme);
     setResolvedTheme(resolved);
     document.documentElement.dataset.theme = resolved;
+    syncThemeColor(resolved);
   };
 
   return (
