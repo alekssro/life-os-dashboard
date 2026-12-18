@@ -27,6 +27,7 @@ function syncThemeColor(resolved: 'warm' | 'eink' | 'light' | 'dark') {
     document.head.appendChild(target);
   }
   target.setAttribute('content', THEME_COLORS[resolved]);
+  document.documentElement.style.colorScheme = resolved === 'dark' ? 'dark' : 'light';
 }
 
 interface ThemeContextType {

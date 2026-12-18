@@ -103,7 +103,7 @@ export function BottomNav({
       {/* Floating Action Button for Capture */}
       <button
         onClick={onOpenCapture}
-        className="lg:hidden fixed bottom-20 right-4 z-40 w-14 h-14 rounded-full bg-[var(--paper-accent)] text-white shadow-lg flex items-center justify-center transition-all hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-[var(--paper-accent)] focus:ring-offset-2 focus:ring-offset-[var(--paper-bg)]"
+        className="lg:hidden fixed bottom-[calc(5rem+env(safe-area-inset-bottom,0px))] right-4 z-40 w-14 h-14 rounded-full bg-[var(--paper-accent)] text-white shadow-lg flex items-center justify-center transition-all hover:scale-105 active:scale-95 focus:outline-none focus:ring-2 focus:ring-[var(--paper-accent)] focus:ring-offset-2 focus:ring-offset-[var(--paper-bg)]"
         aria-label="Capture (⌘J)"
       >
         <Plus className="w-7 h-7" />

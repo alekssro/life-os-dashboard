@@ -8,6 +8,7 @@ import {
   FileText,
   Inbox,
   Loader2,
+  Pencil,
   Send,
   Sparkles,
 } from 'lucide-react';
@@ -34,10 +35,31 @@ interface TodayDashboardProps {
 interface InboxMetadata {
   dueDate?: string | null;
   superlistId?: string | null;
+  listId?: string | null;
+  url?: string | null;
+  reminderAt?: string | null;
   kind?: string | null;
   date?: string | null;
   startTime?: string | null;
   notePath?: string | null;
+}
+
+function inboxItemToDraftTask(item: any) {
+  const meta = parseInboxMetadata(item.metadata);
+  return {
+    id: item.id,
+    title: item.title,
+    notes: item.rawContent || '',
+    domainId: item.suggestedDomain || '',
+    dueDate: meta.dueDate || meta.date || null,
+    reminderAt: meta.reminderAt || 'MORNING',
+    isTop3: false,
+    recurrenceRule: '',
+    superlistId: item.superlistId || meta.superlistId || null,
+    superlistListId: meta.listId || null,
+    superlistUrl: meta.url || '',
+    source: item.source,
+  };
 }
 
 function parseInboxMetadata(raw: any): InboxMetadata {
@@ -73,6 +95,7 @@ export function TodayDashboard(_props: TodayDashboardProps) {
   const [triageError, setTriageError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editingInboxItem, setEditingInboxItem] = useState<any | null>(null);
   const [triageItem, setTriageItem] = useState<{
     id: string;
     title: string;
@@ -193,6 +216,25 @@ export function TodayDashboard(_props: TodayDashboardProps) {
       body: JSON.stringify({ id, ...updates }),
     });
     if (res.ok) fetchDashboardData();
+  };
+
+  const handleSaveInboxAsTask = async (inboxItemId: string, updates: any): Promise<string | void> => {
+    const res = await fetch('/api/inbox', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        id: inboxItemId,
+        action: 'OWN',
+        targetDomainId: updates.domainId || null,
+        taskUpdates: updates,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return data.error || 'Could not save task';
+    }
+    setInboxItems((prev) => prev.filter((item) => item.id !== inboxItemId));
+    await Promise.all([loadSecondaryData(), fetchDashboardData()]);
   };
 
   const todayDate = appDayStart();
@@ -328,7 +370,14 @@ export function TodayDashboard(_props: TodayDashboardProps) {
                       className="p-2.5 rounded-lg border border-[var(--paper-border)] bg-[var(--paper-card-subtle)] space-y-2"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <p className="text-xs font-semibold text-[var(--paper-text)]">{item.title}</p>
+                        <button
+                          type="button"
+                          onClick={() => setEditingInboxItem(item)}
+                          className="text-left text-xs font-semibold text-[var(--paper-text)] hover:text-[var(--paper-accent)] transition-colors"
+                          title="Edit as task"
+                        >
+                          {item.title}
+                        </button>
                         <span className="shrink-0 text-[9px] font-mono uppercase px-1.5 py-0.5 rounded border border-[var(--paper-border-strong)] text-[var(--paper-muted)]">
                           {sourceBadgeLabel(item.source)}
                         </span>
@@ -358,6 +407,15 @@ export function TodayDashboard(_props: TodayDashboardProps) {
                         >
                           <CheckSquare className="w-3 h-3" />
                           <span>{isSuperlist ? 'Assign domain' : 'Task'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingInboxItem(item)}
+                          className="flex items-center gap-1 px-2 py-0.5 text-[10px] font-mono uppercase rounded border border-[var(--paper-border-strong)] hover:border-[var(--paper-accent)] text-[var(--paper-text)]"
+                          title="Edit and save as task"
+                        >
+                          <Pencil className="w-3 h-3" />
+                          <span>Edit</span>
                         </button>
                         {!isSuperlist && (
                           <button
@@ -435,6 +493,22 @@ export function TodayDashboard(_props: TodayDashboardProps) {
         isOpen={!!triageItem}
         onClose={() => setTriageItem(null)}
         onAssigned={handleTriageAssigned}
+      />
+
+      {/* Edit a Needs Review item and save it directly as a Task */}
+      <EditTaskModal
+        key={editingInboxItem?.id || 'inbox-draft'}
+        title="Edit Task"
+        task={editingInboxItem ? (inboxItemToDraftTask(editingInboxItem) as any) : null}
+        domains={domains}
+        isOpen={Boolean(editingInboxItem)}
+        requireDomain={Boolean(
+          editingInboxItem &&
+            (editingInboxItem.superlistId || parseInboxMetadata(editingInboxItem.metadata).superlistId)
+        )}
+        saveLabel="Save Task"
+        onClose={() => setEditingInboxItem(null)}
+        onSave={handleSaveInboxAsTask}
       />
     </div>
   );

@@ -1,9 +1,16 @@
 import { ThemeProvider } from '@/lib/theme';
-import type { Metadata } from 'next';
+import type { Metadata, Viewport } from 'next';
 import { PWAInstallPrompt } from '@/components/PWAInstallPrompt';
 import { SWRegistration } from '@/components/SWRegistration';
 import { BackGestureProvider } from '@/components/BackGestureProvider';
 import './globals.css';
+
+export const viewport: Viewport = {
+  width: 'device-width',
+  initialScale: 1,
+  viewportFit: 'cover',
+  colorScheme: 'light dark',
+};
 
 export const metadata: Metadata = {
   title: 'Life OS | Personal Operations Dashboard',
