@@ -374,6 +374,36 @@ max: 5
 A sync that overlaps with a running one answers `502` with
 `"A sync is already running"`; that is harmless, the next tick converges.
 
+### Pixel Watch & HA Assist (Voice + Whisper)
+
+1. Set `HA_IMPORT_NEW_ITEMS=true` so tasks spoken on your Pixel Watch into `todo.life_os` (via HA Assist + Whisper) are automatically parsed with the bilingual ES/EN router (due dates, times, priority, `#domain` tags), mirrored to Superlist, and updated back in Home Assistant.
+2. Optionally add a `rest_command.lifeos_capture` + HA Assist sentence-trigger automation for direct `/api/capture` routing (tasks, events, and notes):
+
+```yaml
+rest_command:
+  lifeos_capture:
+    url: "https://life-os.example.com/api/capture"
+    method: POST
+    content_type: application/json
+    headers:
+      x-api-key: !env_var LIFEOS_API_KEY unset
+    payload: '{"text": "{{ text }}", "details": {"source": "HA_ASSIST"}}'
+    timeout: 20
+```
+
+### Calendar Card Pro Example
+
+Timed tasks (`due_datetime`) and synced Google Calendar events render together in **Calendar Card Pro**:
+
+```yaml
+type: custom:calendar-card-pro
+entities:
+  - entity: calendar.personal
+  - entity: todo.life_os
+days_to_show: 7
+show_past_events: false
+```
+
 ### Verification
 
 ```bash

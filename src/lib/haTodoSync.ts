@@ -8,8 +8,10 @@ import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { getSetting, setSetting } from '@/lib/settings';
 import { pushSuperlistCompletion } from '@/lib/superlistWrite';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
+import { parseCaptureInput, type ParsedCapture } from '@/lib/ai/parser';
 import {
   buildDescription,
+  desiredHaDue,
   planHaTodoSync,
   stripMarker,
   parseMarker,
@@ -117,6 +119,7 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
     notes: t.notes,
     status: t.status,
     dueDate: serializeDueDate(t.dueDate),
+    dueTime: t.dueTime,
     isTop3: t.isTop3,
     superlistUrl: t.superlistUrl ?? buildSuperlistTaskUrl(t.superlistListId, t.superlistId),
   }));
@@ -209,15 +212,52 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
   }
 }
 
-/** Phase B: an item created in HA (voice, UI) becomes a dashboard task, mirrored to Superlist. */
+function matchDomainId(
+  hint: string | undefined,
+  domains: Array<{ id: string; name: string }>
+): string | null {
+  if (!hint) return null;
+  const q = hint.trim().toLowerCase();
+  if (!q) return null;
+  const exact = domains.find((d) => d.name.toLowerCase() === q);
+  if (exact) return exact.id;
+  const partial = domains.find(
+    (d) => d.name.toLowerCase().includes(q) || q.includes(d.name.toLowerCase())
+  );
+  return partial ? partial.id : null;
+}
+
+/** Phase B: an item created in HA (voice, UI) becomes a parsed dashboard task, mirrored to Superlist. */
 async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
-  const due = item.due ? item.due.slice(0, 10) : null;
+  const allDomains = await prisma.domain.findMany({ select: { id: true, name: true } });
+
+  let parsed: ParsedCapture | null = null;
+  try {
+    parsed = await parseCaptureInput(item.summary, {
+      domains: allDomains.map((d) => d.name),
+    });
+  } catch (e) {
+    console.warn('[ha-sync] Voice import parse fallback:', (e as Error).message);
+  }
+
+  const title = parsed?.title?.trim() || item.summary;
+  const dueIso = (item.due ? item.due.slice(0, 10) : null) || parsed?.due_date || null;
+  const dueTime = parsed?.due_time || null;
+  const priority = parsed?.priority || 'NORMAL';
+  const isTop3 = priority === 'TOP_3';
+  const domainId = matchDomainId(parsed?.domain_hint, allDomains);
+  const notes = stripMarker(item.description) || null;
+
   const task = await prisma.task.create({
     data: {
-      title: item.summary,
-      notes: stripMarker(item.description) || null,
+      title,
+      notes,
       status: 'TODO',
-      dueDate: due ? parseISODateLocal(due) : null,
+      priority,
+      isTop3,
+      dueDate: dueIso ? parseISODateLocal(dueIso) : null,
+      dueTime,
+      domainId,
       source: 'HOME_ASSISTANT',
     },
   });
@@ -226,12 +266,7 @@ async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
     data: { title: 'Task imported from Home Assistant', message: task.title, type: 'TASK_CREATED' },
   });
 
-  // Stamp the identity marker so the next run recognises the item.
-  await haUpdateTodoItem(cfg, item.uid, {
-    description: buildDescription(task.notes, task.id),
-  });
-
-  // Push to Superlist (non-fatal), which keeps Superlist usable until August.
+  // Push to Superlist (non-fatal), then read back its Superlist URL for the HA description.
   await mirrorNewTaskToSuperlist({
     taskId: task.id,
     title: task.title,
@@ -242,6 +277,27 @@ async function importHaItem(cfg: HaConfig, item: HaItem): Promise<void> {
     superlistId: task.superlistId,
     source: task.source,
   }).catch((e) => console.error('[ha-sync] Superlist mirror error:', e));
+
+  const updated = await prisma.task.findUnique({
+    where: { id: task.id },
+    select: { superlistUrl: true, superlistListId: true, superlistId: true },
+  });
+  const superlistUrl =
+    updated?.superlistUrl ??
+    buildSuperlistTaskUrl(updated?.superlistListId ?? null, updated?.superlistId ?? null);
+
+  // Stamp the identity marker (and cleaned title/due/link) so the next run recognises the item.
+  const desiredDue = desiredHaDue(dueIso, dueTime);
+  const patch: { rename?: string; due?: string | null; description?: string } = {
+    description: buildDescription(task.notes, task.id, superlistUrl),
+  };
+  if (title !== item.summary) {
+    patch.rename = title;
+  }
+  if (desiredDue && desiredDue !== item.due) {
+    patch.due = desiredDue;
+  }
+  await haUpdateTodoItem(cfg, item.uid, patch);
 }
 
 export async function getLastHaSync(): Promise<HaSyncSummary | null> {

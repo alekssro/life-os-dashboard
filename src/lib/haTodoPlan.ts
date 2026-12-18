@@ -31,6 +31,8 @@ export interface PlanTask {
   status: string;
   /** Calendar day YYYY-MM-DD, or null. */
   dueDate: string | null;
+  /** Optional 24h time `HH:MM`. */
+  dueTime?: string | null;
   isTop3: boolean;
   /** Direct link to the task in Superlist, shown in the HA item description. */
   superlistUrl?: string | null;
@@ -127,6 +129,27 @@ function dayOf(due: string | null | undefined): string | null {
   return m ? m[0] : null;
 }
 
+const TIME_HHMM_RE = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+export function desiredHaDue(dueDate: string | null, dueTime?: string | null): string | null {
+  if (!dueDate) return null;
+  if (dueTime) {
+    const m = dueTime.trim().match(TIME_HHMM_RE);
+    if (m) {
+      return `${dueDate} ${m[1].padStart(2, '0')}:${m[2]}:00`;
+    }
+  }
+  return dueDate;
+}
+
+function observedHaDue(due: string | null | undefined, wantsTime: boolean): string | null {
+  if (!due) return null;
+  if (!wantsTime) return dayOf(due);
+  const m = String(due).match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})/);
+  if (m) return `${m[1]} ${m[2]}:00`;
+  return dayOf(due);
+}
+
 export function addDays(iso: string, days: number): string {
   const [y, m, d] = iso.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d + days));
@@ -197,7 +220,7 @@ export function planHaTodoSync(input: {
         type: 'ha_add',
         taskId: task.id,
         summary: task.title,
-        due: task.dueDate,
+        due: desiredHaDue(task.dueDate, task.dueTime),
         description: buildDescription(task.notes, task.id, task.superlistUrl),
       });
       continue;
@@ -216,7 +239,9 @@ export function planHaTodoSync(input: {
     }
 
     if (item.summary !== task.title) patch.rename = task.title;
-    if (dayOf(item.due) !== task.dueDate) patch.due = task.dueDate;
+    const wantedDue = desiredHaDue(task.dueDate, task.dueTime);
+    const wantsTime = Boolean(wantedDue && wantedDue.includes(' '));
+    if (observedHaDue(item.due, wantsTime) !== wantedDue) patch.due = wantedDue;
     const wanted = buildDescription(task.notes, task.id, task.superlistUrl);
     if (normalize(item.description) !== normalize(wanted)) patch.description = wanted;
 

@@ -8,6 +8,7 @@
  */
 import {
   buildDescription,
+  desiredHaDue,
   parseMarker,
   planHaTodoSync,
   stripMarker,
@@ -150,6 +151,29 @@ check('unmarked HA item imported when enabled', plan({ items: [free], options: {
   [{ type: 'dash_import', item: free }]);
 check('completed unmarked item is not imported',
   plan({ items: [{ ...free, status: 'completed' }], options: { importNew: true } }).actions, []);
+
+// timed tasks (Calendar Card Pro due_datetime support)
+check('desiredHaDue date-only', desiredHaDue('2026-04-20', null), '2026-04-20');
+check('desiredHaDue pads single-digit hour', desiredHaDue('2026-04-20', '9:05'), '2026-04-20 09:05:00');
+check('desiredHaDue 24h timed', desiredHaDue('2026-04-20', '17:30'), '2026-04-20 17:30:00');
+check('desiredHaDue null date ignores time', desiredHaDue(null, '17:30'), null);
+check('timed task ha_add sends due_datetime format',
+  (plan({ tasks: [task({ dueDate: '2026-12-18', dueTime: '17:30' })] }).actions[0] as any).due,
+  '2026-12-18 17:30:00');
+check('timed task upgrades date-only HA item via ha_update',
+  plan({
+    tasks: [task({ dueDate: '2026-12-18', dueTime: '17:30' })],
+    items: [item({ due: '2026-12-18' })],
+    links: [link()],
+  }).actions,
+  [{ type: 'ha_update', uid: 'u1', taskId: T1, patch: { due: '2026-12-18 17:30:00' } }]);
+check('timed task matching HA ISO datetime produces zero actions (no loop)',
+  plan({
+    tasks: [task({ dueDate: '2026-12-18', dueTime: '17:30' })],
+    items: [item({ due: '2026-12-18T17:30:00+02:00' })],
+    links: [link()],
+  }).actions,
+  []);
 
 if (failures > 0) {
   console.error(`\n${failures} check(s) failed`);
