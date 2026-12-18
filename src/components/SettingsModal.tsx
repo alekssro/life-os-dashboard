@@ -809,29 +809,33 @@ export function SettingsModal({ isOpen, onClose }: SettingsModalProps) {
           )}
         </section>
 
-        {/* 3. Hybrid AI Engine & Zero-AI Offline Capture */}
+        {/* 3. AI Parsing & Capture */}
         <section className="space-y-2 pt-4 border-t border-[var(--paper-border)]">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--paper-text)]">
             <Bot className="w-4 h-4 text-[var(--paper-accent)]" />
-            <span>AI & Offline Capture Architecture</span>
+            <span>AI Parsing & Capture</span>
           </div>
           <p className="text-xs text-[var(--paper-muted)] leading-relaxed font-serif">
-            Quick Capture functions with <strong>100% reliability even without AI keys</strong>:
+            Bilingual (ES / EN) smart router with deterministic fallback — clear captures auto-file and uncertain ones land in <strong>Needs Review</strong>:
           </p>
           <ul className="text-xs text-[var(--paper-muted)] space-y-1 font-mono pl-4 list-disc">
-            <li><strong>Zero-AI Explicit Mode</strong>: Select Task, Habit, Event, Quote, or Domain in Capture modal.</li>
-            <li><strong>Deterministic Regex Parser</strong>: Runs locally if cloud AI is unreachable.</li>
-            <li><strong>Optional Local Ollama</strong>: <code className="bg-[var(--paper-card-subtle)] px-1 rounded">OLLAMA_BASE_URL</code> (100% open source).</li>
-            <li><strong>Cloud LLMs</strong>: Claude, Gemini, OpenAI Whisper supported via environment variables.</li>
+            <li><strong>Explicit Mode</strong>: Pick Task, Event, Note, Habit, or Domain directly with zero AI.</li>
+            <li><strong>Local Ollama</strong>: <code className="bg-[var(--paper-card-subtle)] px-1 rounded">OLLAMA_BASE_URL</code> routes tasks, events, and notes privately.</li>
+            <li><strong>Obsidian Bridge</strong>: <code className="bg-[var(--paper-card-subtle)] px-1 rounded">NOTES_BRIDGE_URL</code> writes notes to Daily / Inbox markdown (or queues in Needs Review).</li>
+            <li><strong>Bilingual Fallback</strong>: ES/EN rule-based parser runs offline if Ollama is unreachable.</li>
           </ul>
         </section>
 
-        {/* 4. iOS Shortcuts & Apple Watch Integration */}
+        {/* 4. Pixel, Pixel Watch & Home Assistant Capture */}
         <section className="space-y-3 pt-4 border-t border-[var(--paper-border)]">
           <div className="flex items-center gap-2 text-sm font-semibold text-[var(--paper-text)]">
             <Smartphone className="w-4 h-4 text-[var(--paper-accent)]" />
-            <span>iOS Shortcut & Apple Watch Quick Capture</span>
+            <span>Pixel, Pixel Watch & Home Assistant Capture</span>
           </div>
+          <ul className="text-xs text-[var(--paper-muted)] space-y-1 font-mono pl-4 list-disc">
+            <li><strong>Android Share Sheet</strong>: Install the PWA on Pixel to share links or text directly into <code className="bg-[var(--paper-card-subtle)] px-1 rounded">/capture</code>.</li>
+            <li><strong>Pixel Watch &amp; HA Assist</strong>: Add voice tasks via Home Assistant <code className="bg-[var(--paper-card-subtle)] px-1 rounded">todo.life_os</code> or call <code className="bg-[var(--paper-card-subtle)] px-1 rounded">POST /api/capture</code>.</li>
+          </ul>
           <div className="relative p-3 rounded bg-[var(--paper-card-subtle)] border border-[var(--paper-border)] font-mono text-xs overflow-x-auto text-[var(--paper-text)]">
             <pre>{curlExample}</pre>
             <button

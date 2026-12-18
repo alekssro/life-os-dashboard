@@ -6,6 +6,114 @@ import { parseCaptureInput } from '@/lib/ai/parser';
 import { parseFlexibleDate } from '@/lib/date';
 import { validateApiKey, checkRateLimit } from '@/lib/auth';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
+import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
+
+function parseTagList(raw: unknown): string[] | undefined {
+  if (Array.isArray(raw)) {
+    const cleaned = raw
+      .map((t) => String(t).trim().replace(/^#+/, '').toLowerCase())
+      .filter(Boolean);
+    return cleaned.length > 0 ? Array.from(new Set(cleaned)).slice(0, 8) : undefined;
+  }
+  if (typeof raw === 'string' && raw.trim()) {
+    const cleaned = raw
+      .split(',')
+      .map((t) => t.trim().replace(/^#+/, '').toLowerCase())
+      .filter(Boolean);
+    return cleaned.length > 0 ? Array.from(new Set(cleaned)).slice(0, 8) : undefined;
+  }
+  return undefined;
+}
+
+function matchDomain(
+  hint: string | undefined,
+  domains: Array<{ id: string; name: string }>
+): { id: string; name: string } | null {
+  if (!hint) return null;
+  const q = hint.trim().toLowerCase();
+  if (!q) return null;
+  const exact = domains.find((d) => d.name.toLowerCase() === q);
+  if (exact) return exact;
+  return domains.find((d) => d.name.toLowerCase().includes(q) || q.includes(d.name.toLowerCase())) || null;
+}
+
+async function routeNoteCapture(params: {
+  title: string;
+  content: string;
+  tags?: string[];
+  target: NoteTarget;
+  url?: string | null;
+  source: string;
+  domainHint?: string;
+  extraMeta?: Record<string, unknown>;
+}) {
+  const bridge = await sendNoteToBridge({
+    title: params.title,
+    content: params.content,
+    tags: params.tags,
+    target: params.target,
+    url: params.url || null,
+    source: params.source,
+  });
+
+  if (bridge.ok) {
+    await prisma.systemNotification.create({
+      data: {
+        title: 'Saved to Obsidian',
+        message: params.title,
+        type: 'INFO',
+      },
+    });
+
+    return {
+      success: true,
+      type: 'NOTE',
+      routedTo: 'NOTE' as const,
+      summary: bridge.path ? `Saved to Obsidian (${bridge.path})` : 'Saved to Obsidian',
+      path: bridge.path,
+      item: { title: params.title, path: bridge.path },
+    };
+  }
+
+  const inboxItem = await prisma.inboxItem.create({
+    data: {
+      title: params.title,
+      rawContent: params.content,
+      source: params.source,
+      status: 'NEEDS_REVIEW',
+      suggestedDomain: params.domainHint || null,
+      suggestedType: 'NOTE',
+      metadata: JSON.stringify({
+        kind: 'note',
+        noteTarget: params.target,
+        tags: params.tags,
+        url: params.url || null,
+        bridgePending: true,
+        bridgeError: bridge.error,
+        ...(params.extraMeta || {}),
+      }),
+    },
+  });
+
+  await prisma.systemNotification.create({
+    data: {
+      title: 'Note queued in Needs Review',
+      message: params.title,
+      type: 'INFO',
+    },
+  });
+
+  return {
+    success: true,
+    type: 'INBOX_TRIAGE',
+    routedTo: 'INBOX_TRIAGE' as const,
+    queuedForNotesBridge: true,
+    summary: bridge.unconfigured
+      ? 'Queued in Needs Review (notes-bridge not configured yet)'
+      : 'Queued in Needs Review (notes-bridge unreachable)',
+    item: inboxItem,
+  };
+}
 
 export async function POST(req: NextRequest) {
   // Rate limiting & security
@@ -21,7 +129,7 @@ export async function POST(req: NextRequest) {
   try {
     let textToProcess = '';
     let targetType: string | undefined = undefined;
-    let extraDetails: any = {};
+    let extraDetails: Record<string, any> = {};
     const contentType = req.headers.get('content-type') || '';
 
     if (contentType.includes('application/json')) {
@@ -38,7 +146,6 @@ export async function POST(req: NextRequest) {
       if (rawText && typeof rawText === 'string') {
         textToProcess = rawText;
       } else if (audioFile && process.env.OPENAI_API_KEY) {
-        // Forward audio blob to OpenAI Whisper API
         const whisperFormData = new FormData();
         whisperFormData.append('file', audioFile, 'memo.webm');
         whisperFormData.append('model', 'whisper-1');
@@ -64,13 +171,36 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'No text or content provided' }, { status: 400 });
     }
 
+    const captureSource =
+      typeof extraDetails.source === 'string' && extraDetails.source.trim()
+        ? extraDetails.source.trim()
+        : 'QUICK_CAPTURE';
+
     // =========================================================================
     // 1. EXPLICIT TYPE ROUTING (100% Deterministic, Zero AI required)
     // =========================================================================
     if (targetType && targetType !== 'AUTO') {
       const cleanText = textToProcess.trim();
 
-      // A. ROUTINE
+      // A. NOTE (forwards to notes-bridge, falls back to Needs Review)
+      if (targetType === 'NOTE') {
+        const title =
+          (typeof extraDetails.title === 'string' && extraDetails.title.trim()) ||
+          cleanText.split('\n')[0].slice(0, 80);
+        const noteTarget: NoteTarget =
+          extraDetails.noteTarget === 'inbox' ? 'inbox' : 'daily';
+        const result = await routeNoteCapture({
+          title,
+          content: cleanText,
+          tags: parseTagList(extraDetails.tags),
+          target: noteTarget,
+          url: typeof extraDetails.url === 'string' ? extraDetails.url : null,
+          source: captureSource,
+        });
+        return NextResponse.json(result);
+      }
+
+      // B. ROUTINE
       if (targetType === 'ROUTINE') {
         const timeOfDay = extraDetails.timeOfDay || 'MORNING';
         const maxOrder = await prisma.routine.findFirst({
@@ -99,10 +229,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'ROUTINE', item: routine });
+        return NextResponse.json({
+          success: true,
+          type: 'ROUTINE',
+          routedTo: 'ROUTINE',
+          summary: `Habit created (${timeOfDay.toLowerCase()})`,
+          item: routine,
+        });
       }
 
-      // B. PROJECT
+      // C. PROJECT (API compatibility)
       if (targetType === 'PROJECT') {
         const project = await prisma.project.create({
           data: {
@@ -110,7 +246,9 @@ export async function POST(req: NextRequest) {
             slug: cleanText.toLowerCase().replace(/\s+/g, '-'),
             type: extraDetails.type || 'MILESTONE',
             domainId: extraDetails.domainId || null,
-            monthlyBudgetHours: extraDetails.monthlyBudgetHours ? parseFloat(extraDetails.monthlyBudgetHours) : null,
+            monthlyBudgetHours: extraDetails.monthlyBudgetHours
+              ? parseFloat(extraDetails.monthlyBudgetHours)
+              : null,
           },
           include: { domain: true },
         });
@@ -123,10 +261,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'PROJECT', item: project });
+        return NextResponse.json({
+          success: true,
+          type: 'PROJECT',
+          routedTo: 'PROJECT',
+          summary: 'Project created',
+          item: project,
+        });
       }
 
-      // C. PERSON (CRM CONTACT)
+      // D. PERSON (API compatibility)
       if (targetType === 'PERSON') {
         const contact = await prisma.crmContact.create({
           data: {
@@ -146,10 +290,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'PERSON', item: contact });
+        return NextResponse.json({
+          success: true,
+          type: 'PERSON',
+          routedTo: 'PERSON',
+          summary: 'Contact created',
+          item: contact,
+        });
       }
 
-      // D. QUOTE / LIBRARY ITEM
+      // E. QUOTE / LIBRARY ITEM (API compatibility)
       if (targetType === 'QUOTE' || targetType === 'LIBRARY') {
         const quote = await prisma.libraryItem.create({
           data: {
@@ -169,10 +319,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'LIBRARY', item: quote });
+        return NextResponse.json({
+          success: true,
+          type: 'LIBRARY',
+          routedTo: 'LIBRARY',
+          summary: 'Saved to Library',
+          item: quote,
+        });
       }
 
-      // E. DOMAIN
+      // F. DOMAIN
       if (targetType === 'DOMAIN') {
         const domain = await prisma.domain.create({
           data: {
@@ -191,10 +347,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'DOMAIN', item: domain });
+        return NextResponse.json({
+          success: true,
+          type: 'DOMAIN',
+          routedTo: 'DOMAIN',
+          summary: `Domain created (${domain.name})`,
+          item: domain,
+        });
       }
 
-      // F. EVENT (calendar entry)
+      // G. EVENT (calendar entry)
       if (targetType === 'EVENT') {
         const eventDate = extraDetails.eventDate
           ? parseFlexibleDate(extraDetails.eventDate)
@@ -224,10 +386,16 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        return NextResponse.json({ success: true, type: 'EVENT', item: event });
+        return NextResponse.json({
+          success: true,
+          type: 'EVENT',
+          routedTo: 'EVENT',
+          summary: event.startTime ? `Event · ${event.startTime}` : 'Event scheduled',
+          item: event,
+        });
       }
 
-      // F. TASK (Direct without AI)
+      // H. TASK (Direct without AI)
       if (targetType === 'TASK') {
         const dueDate = parseFlexibleDate(extraDetails.dueDate);
         if (extraDetails.dueDate && !dueDate) {
@@ -241,9 +409,11 @@ export async function POST(req: NextRequest) {
             status: 'TODO',
             priority: extraDetails.priority || 'NORMAL',
             dueDate,
+            dueTime: extraDetails.dueTime || null,
             isTop3: Boolean(extraDetails.isTop3),
             domainId: extraDetails.domainId || null,
             projectId: extraDetails.projectId || null,
+            source: captureSource,
           },
           include: { domain: true },
         });
@@ -256,7 +426,6 @@ export async function POST(req: NextRequest) {
           },
         });
 
-        // Mirror the new task into Superlist when connected (non-fatal).
         await mirrorNewTaskToSuperlist({
           taskId: task.id,
           title: task.title,
@@ -268,45 +437,65 @@ export async function POST(req: NextRequest) {
           source: task.source,
         }).catch((e) => console.error('Superlist mirror error:', e));
 
-        return NextResponse.json({ success: true, type: 'TASK', item: task });
+        return NextResponse.json({
+          success: true,
+          type: 'TASK',
+          routedTo: 'TASK',
+          summary: task.domain ? `Task · ${task.domain.name}` : 'Task created',
+          item: task,
+        });
       }
     }
 
     // =========================================================================
-    // 2. AUTO NATURAL LANGUAGE INGESTION (AI with local rule-based fallback)
+    // 2. AUTO NATURAL LANGUAGE INGESTION (Local Ollama + Bilingual Fallback)
     // =========================================================================
-    const parsed = await parseCaptureInput(textToProcess);
+    const allDomains = await prisma.domain.findMany({
+      select: { id: true, name: true },
+    });
 
-    // Find or match domain if domain_hint provided
-    let domainId: string | null = null;
-    if (parsed.domain_hint) {
-      const domain = await prisma.domain.findFirst({
-        where: {
-          name: {
-            contains: parsed.domain_hint,
-            mode: 'insensitive',
-          },
-        },
-      });
-      if (domain) domainId = domain.id;
-    }
+    const parsed = await parseCaptureInput(textToProcess, {
+      domains: allDomains.map((d) => d.name),
+    });
 
-    // If marked for triage or ambiguous, save to Inbox
+    const matchedDomain = matchDomain(parsed.domain_hint, allDomains);
+    const domainId = matchedDomain?.id ?? null;
+
+    // Ambiguous / low-confidence captures go to Needs Review
     if (parsed.requires_triage || parsed.action === 'INBOX_TRIAGE') {
+      const suggestedType =
+        parsed.action === 'CREATE_EVENT'
+          ? 'EVENT'
+          : parsed.action === 'CREATE_NOTE'
+            ? 'NOTE'
+            : 'TASK';
+
       const inboxItem = await prisma.inboxItem.create({
         data: {
           title: parsed.title,
           rawContent: textToProcess,
-          source: 'QUICK_CAPTURE',
+          source: captureSource,
           status: 'NEEDS_REVIEW',
-          suggestedDomain: parsed.domain_hint,
-          suggestedType: parsed.action,
+          suggestedDomain: matchedDomain?.name || parsed.domain_hint || null,
+          suggestedType,
+          metadata: JSON.stringify({
+            dueDate: parsed.due_date || null,
+            date: parsed.due_date || null,
+            startTime: parsed.due_time || null,
+            endTime: parsed.end_time || null,
+            location: parsed.location || null,
+            tags: parsed.tags || null,
+            noteTarget: parsed.note_target || null,
+            url: typeof extraDetails.url === 'string' ? extraDetails.url : null,
+            confidence: parsed.confidence,
+            provider: parsed.provider_used,
+          }),
         },
       });
 
       await prisma.systemNotification.create({
         data: {
-          title: 'Item added to Inbox for Review',
+          title: 'Added to Needs Review',
           message: parsed.title,
           type: 'INFO',
         },
@@ -315,20 +504,42 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({
         success: true,
         type: 'INBOX_TRIAGE',
+        routedTo: 'INBOX_TRIAGE',
+        summary: 'Added to Needs Review',
         item: inboxItem,
         parsed,
       });
     }
 
-    // Action routing
+    // Clear Note -> notes-bridge (with Needs Review fallback)
+    if (parsed.action === 'CREATE_NOTE') {
+      const noteResult = await routeNoteCapture({
+        title: parsed.title,
+        content: parsed.notes || textToProcess.trim(),
+        tags: parsed.tags,
+        target: parsed.note_target || 'daily',
+        url: typeof extraDetails.url === 'string' ? extraDetails.url : null,
+        source: captureSource,
+        domainHint: matchedDomain?.name || parsed.domain_hint,
+        extraMeta: {
+          confidence: parsed.confidence,
+          provider: parsed.provider_used,
+        },
+      });
+      return NextResponse.json({ ...noteResult, parsed });
+    }
+
+    // Clear Event -> ScheduleEvent
     if (parsed.action === 'CREATE_EVENT') {
       const eventDate = parseFlexibleDate(parsed.due_date) ?? new Date();
       const event = await prisma.scheduleEvent.create({
         data: {
           title: parsed.title,
-          startTime: parsed.due_time,
+          startTime: parsed.due_time || null,
+          endTime: parsed.end_time || null,
+          location: parsed.location || null,
           date: eventDate,
-          notes: parsed.notes,
+          notes: parsed.notes || null,
           domainId,
           source: 'MANUAL',
         },
@@ -342,50 +553,33 @@ export async function POST(req: NextRequest) {
         },
       });
 
-      return NextResponse.json({ success: true, type: 'EVENT', item: event, parsed });
-    }
-
-    if (parsed.action === 'CREATE_LIBRARY_ITEM') {
-      const item = await prisma.libraryItem.create({
-        data: {
-          title: parsed.title,
-          body: parsed.notes || parsed.title,
-          type: 'QUOTE',
-          tags: parsed.domain_hint,
-        },
+      return NextResponse.json({
+        success: true,
+        type: 'EVENT',
+        routedTo: 'EVENT',
+        summary: parsed.due_time ? `Event · ${parsed.due_time}` : 'Event scheduled',
+        item: event,
+        parsed,
       });
-
-      return NextResponse.json({ success: true, type: 'LIBRARY', item, parsed });
     }
 
-    if (parsed.action === 'CREATE_CRM_CONTACT') {
-      const contact = await prisma.crmContact.create({
-        data: {
-          name: parsed.contact_name || parsed.title,
-          notes: parsed.notes,
-          domainId,
-        },
-      });
-
-      return NextResponse.json({ success: true, type: 'CONTACT', item: contact, parsed });
-    }
-
-    // Default: CREATE_TASK
+    // Default: CREATE_TASK -> Task + Superlist mirror
     const dueDate = parseFlexibleDate(parsed.due_date);
     const isTop3 = parsed.priority === 'TOP_3';
 
     const task = await prisma.task.create({
       data: {
         title: parsed.title,
-        notes: parsed.notes,
+        notes: parsed.notes || null,
         status: 'TODO',
         priority: parsed.priority || 'NORMAL',
         dueDate,
-        dueTime: parsed.due_time,
+        dueTime: parsed.due_time || null,
         isTop3,
         isRecurring: Boolean(parsed.recurrence),
-        recurrenceRule: parsed.recurrence,
+        recurrenceRule: parsed.recurrence || null,
         domainId,
+        source: captureSource,
       },
       include: {
         domain: true,
@@ -400,7 +594,6 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    // Mirror the new task into Superlist when connected (non-fatal).
     await mirrorNewTaskToSuperlist({
       taskId: task.id,
       title: task.title,
@@ -415,6 +608,8 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({
       success: true,
       type: 'TASK',
+      routedTo: 'TASK',
+      summary: task.domain ? `Task · ${task.domain.name}` : 'Task created',
       item: task,
       parsed,
     });

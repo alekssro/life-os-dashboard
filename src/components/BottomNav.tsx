@@ -1,10 +1,8 @@
 'use client';
 
 import {
-  BookOpen,
   Check,
   CheckSquare,
-  ClipboardList,
   Coffee,
   Flame,
   Globe,
@@ -20,7 +18,6 @@ import {
   Settings,
   Sun,
   Tablet,
-  X,
   Zap,
 } from 'lucide-react';
 import React, { useState, useRef, useEffect } from 'react';
@@ -28,6 +25,7 @@ import { useDashboardStore } from '@/store/useDashboardStore';
 import { FocusMode } from '@/types';
 import { formatDateDDMMYYYY, formatTimeHHMM } from '@/lib/date';
 import { useTheme, ThemeType } from '@/lib/theme';
+import type { NavItem } from './Sidebar';
 
 /** Icon per display theme (matches the settings picker). */
 const THEME_ICONS: Record<ThemeType, React.ElementType> = {
@@ -38,32 +36,21 @@ const THEME_ICONS: Record<ThemeType, React.ElementType> = {
   dark: Moon,
 };
 
-export type NavItem =
-  | 'today'
-  | 'tasks'
-  | 'routines'
-  | 'library'
-  | 'domains'
-  | 'weekly-review';
-
 interface BottomNavProps {
   currentView: NavItem;
   onSelectView: (view: NavItem) => void;
   onOpenCapture: () => void;
   onOpenSettings: () => void;
-  slippingCount?: number;
 }
 
-const mainNavItems: { id: NavItem; label: string; icon: React.ComponentType<{ className?: string }>; badge?: number }[] = [
+const mainNavItems: { id: NavItem; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'today', label: 'Today', icon: Flame },
   { id: 'tasks', label: 'Tasks', icon: CheckSquare },
   { id: 'routines', label: 'Habits', icon: Repeat },
 ];
 
 const moreNavItems: { id: NavItem; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'library', label: 'Library', icon: BookOpen },
   { id: 'domains', label: 'Domains', icon: Layers },
-  { id: 'weekly-review', label: 'Weekly Review', icon: ClipboardList },
 ];
 
 export function BottomNav({
@@ -71,19 +58,16 @@ export function BottomNav({
   onSelectView,
   onOpenCapture,
   onOpenSettings,
-  slippingCount = 0,
 }: BottomNavProps) {
   const [isMoreOpen, setIsMoreOpen] = useState(false);
   const moreRef = useRef<HTMLDivElement>(null);
 
-  // Focus context + sync status (the mobile home for the retired top bar).
   const focusMode = useDashboardStore((s) => s.focusMode);
   const setFocusMode = useDashboardStore((s) => s.setFocusMode);
   const syncNow = useDashboardStore((s) => s.syncNow);
   const isSyncing = useDashboardStore((s) => s.isSyncing);
   const lastSyncedAt = useDashboardStore((s) => s.lastSyncedAt);
 
-  // Display theme (the mobile equivalent of the settings picker).
   const { theme, setTheme, availableThemes } = useTheme();
 
   const focusOptions: { mode: FocusMode; label: string; icon: React.ElementType }[] = [
@@ -131,23 +115,16 @@ export function BottomNav({
           {mainNavItems.map((item) => {
             const Icon = item.icon;
             const isActive = currentView === item.id;
-            const badge = item.id === 'today' && slippingCount > 0 ? slippingCount : undefined;
             return (
               <button
                 key={item.id}
                 onClick={() => onSelectView(item.id)}
-                className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-1 transition-colors ${isActive
-                  ? 'text-[var(--paper-accent)]'
-                  : 'text-[var(--paper-muted)]'
+                className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-1 transition-colors ${
+                  isActive ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'
                 }`}
               >
                 <Icon className={`w-5 h-5 ${isActive ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'}`} />
                 <span className="text-[10px] font-medium">{item.label}</span>
-                {badge && (
-                  <span className="absolute -top-1 -right-1 text-[8px] font-mono px-1.5 py-0.5 rounded-full bg-[var(--paper-accent)] text-white">
-                    {badge}
-                  </span>
-                )}
               </button>
             );
           })}
@@ -157,10 +134,14 @@ export function BottomNav({
             <button
               onClick={() => setIsMoreOpen(!isMoreOpen)}
               className={`relative flex flex-col items-center justify-center gap-1 py-2.5 px-1 w-full transition-colors ${
-                isMoreOpen ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'
+                isMoreOpen || currentView === 'domains' ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'
               }`}
             >
-              <Menu className={`w-5 h-5 ${isMoreOpen ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'}`} />
+              <Menu
+                className={`w-5 h-5 ${
+                  isMoreOpen || currentView === 'domains' ? 'text-[var(--paper-accent)]' : 'text-[var(--paper-muted)]'
+                }`}
+              />
               <span className="text-[10px] font-medium">More</span>
             </button>
 

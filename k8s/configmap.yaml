@@ -22,3 +22,5 @@ data:
   HA_IMPORT_NEW_ITEMS: "false"
   SUPERLIST_AUTOSYNC: "false"
   SUPERLIST_AUTOSYNC_SECONDS: "300"
+  # Obsidian notes-bridge (alekssro/notes-bridge)
+  NOTES_BRIDGE_URL: ""

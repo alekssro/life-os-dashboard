@@ -3,8 +3,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import {
   X,
-  Mic,
-  MicOff,
   Send,
   Sparkles,
   Check,
@@ -12,14 +10,14 @@ import {
   CheckSquare,
   Repeat,
   CalendarPlus,
-  BookOpen,
+  FileText,
   Layers,
   Star,
 } from 'lucide-react';
 import { CalendarDateInput } from '@/components/CalendarDateInput';
 import { DAYS_OF_WEEK } from '@/lib/routines';
 
-export type CaptureType = 'AUTO' | 'TASK' | 'ROUTINE' | 'EVENT' | 'QUOTE' | 'DOMAIN';
+export type CaptureType = 'AUTO' | 'TASK' | 'EVENT' | 'NOTE' | 'ROUTINE' | 'DOMAIN';
 
 interface CaptureModalProps {
   isOpen: boolean;
@@ -33,7 +31,6 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
   const [activeType, setActiveType] = useState<CaptureType>(initialType);
   const [text, setText] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
-  const [isRecording, setIsRecording] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   // Extra fields for deterministic creation without AI
@@ -53,13 +50,11 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
   const [eventEnd, setEventEnd] = useState('');
   const [eventLocation, setEventLocation] = useState('');
   const [itemTitle, setItemTitle] = useState('');
+  const [noteTarget, setNoteTarget] = useState<'daily' | 'inbox'>('daily');
   const [tags, setTags] = useState('');
   const [description, setDescription] = useState('');
-  const [author, setAuthor] = useState('');
   const [domainColor, setDomainColor] = useState('#B84A39');
 
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const audioChunksRef = useRef<Blob[]>([]);
   const inputRef = useRef<HTMLInputElement | HTMLTextAreaElement>(null);
 
   // Load domains when opening
@@ -71,8 +66,6 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
         .catch(() => {});
       setTimeout(() => inputRef.current?.focus(), 50);
       setStatusMsg(null);
-      // The capture opens on the object of the view it was opened from
-      // (Task in Tasks, Habit in Habits, Auto everywhere else).
       setActiveType(initialType);
     }
   }, [isOpen, initialType]);
@@ -94,7 +87,6 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [isOpen, onClose]);
 
-  // Reset form fields
   const resetForm = () => {
     setText('');
     setDomainId('');
@@ -112,79 +104,18 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
     setEventEnd('');
     setEventLocation('');
     setItemTitle('');
+    setNoteTarget('daily');
     setTags('');
     setDescription('');
-    setAuthor('');
     setDomainColor('#B84A39');
     setStatusMsg(null);
   };
 
-  // Voice recording
-  const toggleRecording = async () => {
-    if (isRecording) {
-      mediaRecorderRef.current?.stop();
-      setIsRecording(false);
-    } else {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-        const mediaRecorder = new MediaRecorder(stream);
-        mediaRecorderRef.current = mediaRecorder;
-        audioChunksRef.current = [];
-
-        mediaRecorder.ondataavailable = (e) => {
-          if (e.data.size > 0) audioChunksRef.current.push(e.data);
-        };
-
-        mediaRecorder.onstop = async () => {
-          const audioBlob = new Blob(audioChunksRef.current, { type: 'audio/webm' });
-          stream.getTracks().forEach((track) => track.stop());
-
-          setIsSubmitting(true);
-          setStatusMsg('Transcribing and processing voice memo...');
-
-          const formData = new FormData();
-          formData.append('audio', audioBlob, 'voice-memo.webm');
-          formData.append('targetType', activeType);
-
-          try {
-            const res = await fetch('/api/capture', {
-              method: 'POST',
-              body: formData,
-            });
-            const data = await res.json();
-            if (res.ok) {
-              setStatusMsg(`✓ Captured: ${data.item?.title || data.item?.name || 'Item created'}`);
-              setTimeout(() => {
-                onCaptured();
-                onClose();
-                resetForm();
-              }, 1000);
-            } else {
-              setStatusMsg(data.error || 'Audio transcription failed');
-            }
-          } catch {
-            setStatusMsg('Network error capturing voice');
-          } finally {
-            setIsSubmitting(false);
-          }
-        };
-
-        mediaRecorder.start();
-        setIsRecording(true);
-        setStatusMsg('Recording audio... Speak naturally.');
-      } catch {
-        setStatusMsg('Microphone access denied or unavailable.');
-      }
-    }
-  };
-
-  // Submit capture
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const submitCapture = async () => {
     if (!text.trim() || isSubmitting) return;
 
     setIsSubmitting(true);
-    setStatusMsg('Saving item...');
+    setStatusMsg('Routing capture...');
 
     const payload = {
       text: text.trim(),
@@ -207,10 +138,10 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
         startTime: eventStart || null,
         endTime: eventEnd || null,
         location: eventLocation || null,
-        // Library item
+        // Note
         title: itemTitle || null,
+        noteTarget,
         tags: tags || null,
-        author: author || null,
         // Domain
         color: domainColor,
         description: description || null,
@@ -226,12 +157,13 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
 
       const data = await res.json();
       if (res.ok) {
-        setStatusMsg(`✓ Saved: ${data.item?.title || data.item?.name || 'Created successfully'}`);
+        const label = data.summary || data.item?.title || data.item?.name || 'Saved';
+        setStatusMsg(`✓ ${label}`);
         setTimeout(() => {
           onCaptured();
           onClose();
           resetForm();
-        }, 600);
+        }, 650);
       } else {
         setStatusMsg(data.error || 'Capture failed');
       }
@@ -242,14 +174,26 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
     }
   };
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitCapture();
+  };
+
+  const handleTextareaKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+      e.preventDefault();
+      void submitCapture();
+    }
+  };
+
   if (!isOpen) return null;
 
   const typeTabs: Array<{ id: CaptureType; label: string; icon: any }> = [
-    { id: 'AUTO', label: 'Auto (AI/Rule)', icon: Sparkles },
+    { id: 'AUTO', label: 'Auto (ES/EN)', icon: Sparkles },
     { id: 'TASK', label: 'Task', icon: CheckSquare },
-    { id: 'ROUTINE', label: 'Habit', icon: Repeat },
     { id: 'EVENT', label: 'Event', icon: CalendarPlus },
-    { id: 'QUOTE', label: 'Quote', icon: BookOpen },
+    { id: 'NOTE', label: 'Note', icon: FileText },
+    { id: 'ROUTINE', label: 'Habit', icon: Repeat },
     { id: 'DOMAIN', label: 'Domain', icon: Layers },
   ];
 
@@ -260,7 +204,7 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
         <div className="flex items-center justify-between pb-3 mb-3 border-b border-[var(--paper-border)]">
           <div className="flex items-center gap-2">
             <h2 className="font-serif text-lg font-medium text-[var(--paper-text)]">
-              Quick Ingestion & Capture
+              Quick Capture
             </h2>
           </div>
           <button
@@ -299,27 +243,23 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
 
         {/* Dynamic Form based on selected Type */}
         <form onSubmit={handleSubmit} className="space-y-4">
-          {/* Main Title / Body Input */}
-          {activeType === 'AUTO' || activeType === 'QUOTE' ? (
+          {activeType === 'AUTO' || activeType === 'NOTE' ? (
             <div>
               <label className="block text-xs font-mono text-[var(--paper-muted)] uppercase mb-1">
                 {activeType === 'AUTO'
-                  ? 'Dump thoughts, task, event, or paste quote:'
-                  : activeType === 'QUOTE'
-                  ? 'Quote or Note Body:'
-                  : 'Event Title:'}
+                  ? 'Task, event, or note (Spanish / English):'
+                  : 'Markdown Note Body (Obsidian):'}
               </label>
               <textarea
                 ref={inputRef as any}
                 rows={4}
                 value={text}
                 onChange={(e) => setText(e.target.value)}
+                onKeyDown={handleTextareaKeyDown}
                 placeholder={
                   activeType === 'AUTO'
-                    ? "Dump anything here:\n• Task: Check oil Ford Ranger due Friday #Home\n• Habit: Drink 500ml water #Morning\n• Event: Dentist 12/11 at 17:00\n• Quote: 'The unexamined life is not worth living'"
-                    : activeType === 'QUOTE'
-                    ? 'Type or paste the quote or book excerpt here...'
-                    : 'Event title (e.g. Dentist appointment)'
+                    ? 'Examples:\n• Check oil Friday #Home\n• Dentista jueves 17:00\n• nota: idea para el homelab'
+                    : 'Write or paste a markdown note for Obsidian...'
                 }
                 className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] placeholder-[var(--paper-muted)] p-3 rounded border border-[var(--paper-border)] text-sm focus:outline-none focus:border-[var(--paper-accent)] resize-none"
               />
@@ -331,6 +271,8 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
                   ? 'Domain Name:'
                   : activeType === 'ROUTINE'
                   ? 'Habit Title:'
+                  : activeType === 'EVENT'
+                  ? 'Event Title:'
                   : 'Task Title:'}
               </label>
               <input
@@ -340,10 +282,12 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
                 onChange={(e) => setText(e.target.value)}
                 placeholder={
                   activeType === 'TASK'
-                    ? 'Task title (e.g. Schedule meeting with Mal)'
+                    ? 'Task title (e.g. Check oil Ford Ranger)'
+                    : activeType === 'EVENT'
+                    ? 'Event title (e.g. Dentista)'
                     : activeType === 'ROUTINE'
                     ? 'Habit title (e.g. Morning 10-min meditation)'
-                    : 'Domain Name (e.g. Health & Fitness)'
+                    : 'Domain Name (e.g. Homelab)'
                 }
                 className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] placeholder-[var(--paper-muted)] px-3 py-2 rounded border border-[var(--paper-border)] text-sm focus:outline-none focus:border-[var(--paper-accent)]"
               />
@@ -369,44 +313,44 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
                     ))}
                   </select>
                 </div>
-              <div>
-                <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
-                  Due Date
-                </label>
-                <CalendarDateInput
-                  value={dueDate}
-                  onChange={setDueDate}
-                  className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs font-mono"
-                />
-              </div>
-              <div className="flex items-end">
-                <button
-                  type="button"
-                  onClick={() => setIsTop3(!isTop3)}
-                  className={`w-full flex items-center justify-center gap-1.5 p-1.5 rounded border text-xs font-mono transition-colors ${
-                    isTop3
-                      ? 'border-[var(--paper-star)] bg-[var(--paper-card-subtle)] text-[var(--paper-star)] font-bold'
-                      : 'border-[var(--paper-border)] text-[var(--paper-muted)] hover:text-[var(--paper-text)]'
-                  }`}
-                >
-                  <Star className={`w-3.5 h-3.5 ${isTop3 ? 'fill-current' : ''}`} />
-                  <span>Top 3</span>
-                </button>
-              </div>
-              <div>
-                <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
-                  Priority
-                </label>
-                <select
-                  value={priority}
-                  onChange={(e) => setPriority(e.target.value)}
-                  className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs font-mono"
-                >
-                  <option value="NORMAL">Normal</option>
-                  <option value="HIGH">High</option>
-                  <option value="LOW">Low</option>
-                </select>
-              </div>
+                <div>
+                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
+                    Due Date
+                  </label>
+                  <CalendarDateInput
+                    value={dueDate}
+                    onChange={setDueDate}
+                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs font-mono"
+                  />
+                </div>
+                <div className="flex items-end">
+                  <button
+                    type="button"
+                    onClick={() => setIsTop3(!isTop3)}
+                    className={`w-full flex items-center justify-center gap-1.5 p-1.5 rounded border text-xs font-mono transition-colors ${
+                      isTop3
+                        ? 'border-[var(--paper-star)] bg-[var(--paper-card-subtle)] text-[var(--paper-star)] font-bold'
+                        : 'border-[var(--paper-border)] text-[var(--paper-muted)] hover:text-[var(--paper-text)]'
+                    }`}
+                  >
+                    <Star className={`w-3.5 h-3.5 ${isTop3 ? 'fill-current' : ''}`} />
+                    <span>Top 3</span>
+                  </button>
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
+                    Priority
+                  </label>
+                  <select
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value)}
+                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs font-mono"
+                  >
+                    <option value="NORMAL">Normal</option>
+                    <option value="HIGH">High</option>
+                    <option value="LOW">Low</option>
+                  </select>
+                </div>
               </div>
               <div>
                 <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
@@ -418,6 +362,50 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
                   onChange={(e) => setTaskNotes(e.target.value)}
                   placeholder="Optional detail, link, or context..."
                   className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] px-2 py-1.5 rounded border border-[var(--paper-border)] text-xs"
+                />
+              </div>
+            </div>
+          )}
+
+          {activeType === 'NOTE' && (
+            <div className="space-y-2">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                <div className="sm:col-span-2">
+                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
+                    Title (optional)
+                  </label>
+                  <input
+                    type="text"
+                    value={itemTitle}
+                    onChange={(e) => setItemTitle(e.target.value)}
+                    placeholder="Defaults to first line"
+                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
+                    Target
+                  </label>
+                  <select
+                    value={noteTarget}
+                    onChange={(e) => setNoteTarget(e.target.value as 'daily' | 'inbox')}
+                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs font-mono"
+                  >
+                    <option value="daily">Daily Note</option>
+                    <option value="inbox">Inbox Note</option>
+                  </select>
+                </div>
+              </div>
+              <div>
+                <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
+                  Tags
+                </label>
+                <input
+                  type="text"
+                  value={tags}
+                  onChange={(e) => setTags(e.target.value)}
+                  placeholder="e.g. homelab, ideas"
+                  className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs"
                 />
               </div>
             </div>
@@ -584,49 +572,6 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
             </div>
           )}
 
-          {activeType === 'QUOTE' && (
-            <div className="space-y-2">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <div>
-                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
-                    Title
-                  </label>
-                  <input
-                    type="text"
-                    value={itemTitle}
-                    onChange={(e) => setItemTitle(e.target.value)}
-                    placeholder="e.g. On focused work"
-                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs"
-                  />
-                </div>
-                <div>
-                  <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
-                    Author / Source
-                  </label>
-                  <input
-                    type="text"
-                    value={author}
-                    onChange={(e) => setAuthor(e.target.value)}
-                    placeholder="e.g. Marcus Aurelius, Steve Jobs, Book title..."
-                    className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block text-[10px] font-mono text-[var(--paper-muted)] uppercase mb-0.5">
-                  Tags
-                </label>
-                <input
-                  type="text"
-                  value={tags}
-                  onChange={(e) => setTags(e.target.value)}
-                  placeholder="e.g. wisdom, reading"
-                  className="w-full bg-[var(--paper-card-subtle)] text-[var(--paper-text)] p-1.5 rounded border border-[var(--paper-border)] text-xs"
-                />
-              </div>
-            </div>
-          )}
-
           {activeType === 'DOMAIN' && (
             <div className="space-y-2">
               <div>
@@ -672,25 +617,11 @@ export function CaptureModal({ isOpen, onClose, onCaptured, initialType = 'AUTO'
 
           {/* Actions */}
           <div className="flex items-center justify-between pt-2 border-t border-[var(--paper-border)]">
-            <div className="flex items-center gap-2">
-              {activeType === 'AUTO' && (
-                <button
-                  type="button"
-                  onClick={toggleRecording}
-                  className={`flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-mono border transition-colors ${
-                    isRecording
-                      ? 'border-red-600 bg-red-500/10 text-red-600 animate-pulse'
-                      : 'border-[var(--paper-border)] text-[var(--paper-muted)] hover:text-[var(--paper-text)] hover:bg-[var(--paper-card-subtle)]'
-                  }`}
-                >
-                  {isRecording ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
-                  <span>{isRecording ? 'Stop Recording' : 'Voice Memo'}</span>
-                </button>
-              )}
-              <span className="text-[11px] text-[var(--paper-muted)] font-mono hidden sm:inline">
-                {activeType === 'AUTO' ? 'Works online & 100% offline' : 'Direct zero-AI creation'}
-              </span>
-            </div>
+            <span className="text-[11px] text-[var(--paper-muted)] font-mono">
+              {activeType === 'AUTO' || activeType === 'NOTE'
+                ? '⌘/Ctrl + Enter to save · Local Ollama + fallback'
+                : 'Direct zero-AI creation'}
+            </span>
 
             <div className="flex items-center gap-2">
               <button

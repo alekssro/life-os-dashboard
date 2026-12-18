@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 
 /**
- * Validates API key for /api/capture and external automation (iOS Shortcuts, Apple Watch, webhooks)
+ * Validates API key for /api/capture and external automation (Pixel / Android, Home Assistant Assist, webhooks)
  * Internal same-origin requests (from the dashboard itself) are always allowed.
  */
 export function validateApiKey(request: NextRequest): boolean {
