@@ -3,6 +3,7 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
   /* Default: Warm Paper */
   --paper-bg: #FAF6F0;
   --paper-card: #FAF6F0;
@@ -22,6 +23,7 @@
 }
 
 [data-theme="eink"] {
+  color-scheme: light;
   /* Pure E-Paper / E-Ink Tablet Optimized: High contrast, zero blur, sharp 1px borders */
   --paper-bg: #FFFFFF;
   --paper-card: #FFFFFF;
@@ -38,6 +40,7 @@
 }
 
 [data-theme="light"] {
+  color-scheme: light;
   /* Minimal Crisp Clean White (Mobile/Desktop daylight) */
   --paper-bg: #F8FAFC;
   --paper-card: #FFFFFF;
@@ -54,6 +57,7 @@
 }
 
 [data-theme="dark"] {
+  color-scheme: dark;
   /* OLED Midnight Dark (Mobile & Night) */
   --paper-bg: #0F1115;
   --paper-card: #16181F;
@@ -101,4 +105,8 @@ body {
 ::-webkit-scrollbar-thumb {
   background: var(--paper-border-strong);
   border-radius: 3px;
+}
+
+.safe-area-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
 }
