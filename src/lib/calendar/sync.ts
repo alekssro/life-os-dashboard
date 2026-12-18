@@ -1,11 +1,64 @@
 import { prisma } from '@/lib/prisma';
 import { parseICS } from './icsParser';
+import { parseGoogleApiEvent } from '@/lib/googleCalendar';
+import { fetchGoogleCalendarEvents } from '@/lib/googleCalendarClient';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
 // How far back and forward the feeds are synced and recurrences expanded.
 const PAST_WINDOW_DAYS = 3;
 const FUTURE_WINDOW_DAYS = 60;
+
+interface SyncableEvent {
+  externalId: string;
+  title: string;
+  date: Date;
+  startTime: string | null;
+  endTime: string | null;
+  location: string | null;
+  notes: string | null;
+}
+
+async function persistSyncedCalendarEvents(calendarId: string, events: SyncableEvent[]): Promise<void> {
+  for (const ev of events) {
+    await prisma.scheduleEvent.upsert({
+      where: { externalId: ev.externalId },
+      create: {
+        externalId: ev.externalId,
+        title: ev.title,
+        date: ev.date,
+        startTime: ev.startTime,
+        endTime: ev.endTime,
+        location: ev.location,
+        notes: ev.notes,
+        source: 'GOOGLE_CALENDAR',
+        calendarId,
+      },
+      update: {
+        title: ev.title,
+        date: ev.date,
+        startTime: ev.startTime,
+        endTime: ev.endTime,
+        location: ev.location,
+        notes: ev.notes,
+        calendarId,
+      },
+    });
+  }
+
+  await prisma.connectedCalendar.update({
+    where: { id: calendarId },
+    data: { lastSyncedAt: new Date() },
+  });
+
+  const externalIds = events.map((e) => e.externalId);
+  await prisma.scheduleEvent.deleteMany({
+    where: {
+      calendarId,
+      ...(externalIds.length > 0 ? { externalId: { notIn: externalIds } } : {}),
+    },
+  });
+}
 
 export async function syncActiveCalendars() {
   const activeCalendars = await prisma.connectedCalendar.findMany({
@@ -58,56 +111,25 @@ export async function syncActiveCalendars() {
           (e) => e.date >= pastWindow && e.date <= futureWindow
         );
 
-        for (const ev of relevant) {
-          await prisma.scheduleEvent.upsert({
-            where: { externalId: ev.externalId },
-            create: {
-              externalId: ev.externalId,
-              title: ev.title,
-              date: ev.date,
-              startTime: ev.startTime,
-              endTime: ev.endTime,
-              location: ev.location,
-              notes: ev.notes,
-              source: 'GOOGLE_CALENDAR',
-              calendarId: cal.id,
-            },
-            update: {
-              title: ev.title,
-              date: ev.date,
-              startTime: ev.startTime,
-              endTime: ev.endTime,
-              location: ev.location,
-              notes: ev.notes,
-              calendarId: cal.id,
-            },
-          });
-        }
-
-        await prisma.connectedCalendar.update({
-          where: { id: cal.id },
-          data: { lastSyncedAt: new Date() },
-        });
-
-        // Drop rows for this calendar that are no longer in the feed (deleted
-        // or rescheduled events, and old master rows from before recurrence
-        // expansion). Scoped to calendarId so manually created events are
-        // never touched.
-        const externalIds = relevant.map((e) => e.externalId);
-        await prisma.scheduleEvent.deleteMany({
-          where: {
-            calendarId: cal.id,
-            ...(externalIds.length > 0
-              ? { externalId: { notIn: externalIds } }
-              : {}),
-          },
-        });
+        await persistSyncedCalendarEvents(cal.id, relevant);
 
         totalSynced += relevant.length;
         results.push({ calendarId: cal.id, name: cal.name, eventsSynced: relevant.length });
-      } else if (cal.type === 'GOOGLE_API') {
-        // Optional Google API OAuth sync if configured
-        results.push({ calendarId: cal.id, name: cal.name, eventsSynced: 0, error: 'Google OAuth not configured' });
+      } else if (cal.type === 'GOOGLE_API' && cal.googleCalId) {
+        const now = new Date();
+        const pastWindow = new Date(now.getTime() - PAST_WINDOW_DAYS * DAY_MS);
+        const futureWindow = new Date(now.getTime() + FUTURE_WINDOW_DAYS * DAY_MS);
+        const tz = process.env.TZ || 'Europe/Madrid';
+
+        const apiEvents = await fetchGoogleCalendarEvents(cal.googleCalId, pastWindow, futureWindow);
+        const normalized = apiEvents
+          .map((ev) => parseGoogleApiEvent(ev, cal.googleCalId!, tz))
+          .filter((ev): ev is NonNullable<typeof ev> => ev !== null);
+
+        await persistSyncedCalendarEvents(cal.id, normalized);
+
+        totalSynced += normalized.length;
+        results.push({ calendarId: cal.id, name: cal.name, eventsSynced: normalized.length });
       }
     } catch (err: any) {
       console.error(`Error syncing calendar ${cal.name}:`, err);
