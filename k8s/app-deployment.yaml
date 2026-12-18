@@ -65,6 +65,18 @@ spec:
                   name: lifeos-secrets
                   key: NOTES_BRIDGE_TOKEN
                   optional: true
+            - name: GOOGLE_CLIENT_ID
+              valueFrom:
+                secretKeyRef:
+                  name: lifeos-secrets
+                  key: GOOGLE_CLIENT_ID
+                  optional: true
+            - name: GOOGLE_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: lifeos-secrets
+                  key: GOOGLE_CLIENT_SECRET
+                  optional: true
             - name: GEMINI_API_KEY
               valueFrom:
                 secretKeyRef:

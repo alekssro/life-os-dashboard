@@ -141,6 +141,19 @@ Set `NOTES_BRIDGE_URL` (and optional `NOTES_BRIDGE_TOKEN`, defaulting to `API_SE
 
 When `NOTES_BRIDGE_URL` is unset or unreachable, notes queue safely in **Needs Review**.
 
+---
+
+## Google Calendar OAuth (Two-Way Sync)
+
+In addition to read-only iCal feeds, Life OS supports two-way sync with Google Calendar via OAuth 2.0 so newly captured and triaged events are pushed straight to your Google Calendar (and appear on your phone and Home Assistant Calendar Card Pro).
+
+1. In Google Cloud Console, enable the **Google Calendar API** and create **OAuth 2.0 Web Client** credentials.
+2. Add the authorized redirect URI:
+   `https://<your-lifeos-domain>/api/integrations/google-calendar/oauth`
+   (or `http://localhost:3000/api/integrations/google-calendar/oauth` locally).
+3. Set `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET` (and optionally `GOOGLE_REDIRECT_URI`).
+4. Open **Settings → Google Calendar Integration → Connect Google Calendar** and pick your **Default write calendar**.
+
 ### cURL Test Command
 
 ```bash
@@ -360,6 +373,36 @@ max: 5
 
 A sync that overlaps with a running one answers `502` with
 `"A sync is already running"`; that is harmless, the next tick converges.
+
+### Pixel Watch & HA Assist (Voice + Whisper)
+
+1. Set `HA_IMPORT_NEW_ITEMS=true` so tasks spoken on your Pixel Watch into `todo.life_os` (via HA Assist + Whisper) are automatically parsed with the bilingual ES/EN router (due dates, times, priority, `#domain` tags), mirrored to Superlist, and updated back in Home Assistant.
+2. Optionally add a `rest_command.lifeos_capture` + HA Assist sentence-trigger automation for direct `/api/capture` routing (tasks, events, and notes):
+
+```yaml
+rest_command:
+  lifeos_capture:
+    url: "https://life-os.example.com/api/capture"
+    method: POST
+    content_type: application/json
+    headers:
+      x-api-key: !env_var LIFEOS_API_KEY unset
+    payload: '{"text": "{{ text }}", "details": {"source": "HA_ASSIST"}}'
+    timeout: 20
+```
+
+### Calendar Card Pro Example
+
+Timed tasks (`due_datetime`) and synced Google Calendar events render together in **Calendar Card Pro**:
+
+```yaml
+type: custom:calendar-card-pro
+entities:
+  - entity: calendar.personal
+  - entity: todo.life_os
+days_to_show: 7
+show_past_events: false
+```
 
 ### Verification
 

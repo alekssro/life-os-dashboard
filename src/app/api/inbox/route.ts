@@ -7,6 +7,7 @@ import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
 import { pushSuperlistTaskMove } from '@/lib/superlistWrite';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
+import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
 import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
 
 interface SuperlistInboxMetadata {
@@ -177,7 +178,7 @@ export async function POST(req: NextRequest) {
       });
     } else if (action === 'MEETING') {
       const eventDate = (meta.date ? parseFlexibleDate(meta.date) : null) ?? new Date();
-      await prisma.scheduleEvent.create({
+      const event = await prisma.scheduleEvent.create({
         data: {
           title: inboxItem.title,
           notes: inboxItem.rawContent,
@@ -187,6 +188,18 @@ export async function POST(req: NextRequest) {
           location: meta.location || null,
         },
       });
+
+      await mirrorNewEventToGoogleCalendar({
+        eventId: event.id,
+        title: event.title,
+        date: event.date,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        location: event.location,
+        notes: event.notes,
+        externalId: event.externalId,
+        source: event.source,
+      }).catch((e) => console.error('Google Calendar mirror error:', e));
     } else if (action === 'BRAINSTORM') {
       await prisma.contentItem.create({
         data: {

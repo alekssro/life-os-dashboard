@@ -73,6 +73,14 @@ export async function haGetTodoItems(cfg: HaConfig): Promise<HaItem[]> {
     }));
 }
 
+const HA_DATETIME_RE = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
+
+function dueFields(due: string | null): Record<string, unknown> {
+  if (due === null) return { due_date: null };
+  if (HA_DATETIME_RE.test(due)) return { due_datetime: due };
+  return { due_date: due };
+}
+
 export async function haAddTodoItem(
   cfg: HaConfig,
   item: { summary: string; due: string | null; description: string }
@@ -81,7 +89,7 @@ export async function haAddTodoItem(
     entity_id: cfg.entity,
     item: item.summary,
     description: item.description,
-    ...(item.due ? { due_date: item.due } : {}),
+    ...(item.due ? dueFields(item.due) : {}),
   });
 }
 
@@ -94,8 +102,7 @@ export async function haUpdateTodoItem(
   if (patch.rename !== undefined) data.rename = patch.rename;
   if (patch.status !== undefined) data.status = patch.status;
   if (patch.description !== undefined) data.description = patch.description;
-  // `null` clears the due date.
-  if (patch.due !== undefined) data.due_date = patch.due;
+  if (patch.due !== undefined) Object.assign(data, dueFields(patch.due));
   await callService(cfg, 'todo', 'update_item', data);
 }
 

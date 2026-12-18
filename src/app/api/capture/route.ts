@@ -6,6 +6,7 @@ import { parseCaptureInput } from '@/lib/ai/parser';
 import { parseFlexibleDate } from '@/lib/date';
 import { validateApiKey, checkRateLimit } from '@/lib/auth';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
+import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
 import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
 
 function parseTagList(raw: unknown): string[] | undefined {
@@ -386,11 +387,31 @@ export async function POST(req: NextRequest) {
           },
         });
 
+        const gcalSync = await mirrorNewEventToGoogleCalendar({
+          eventId: event.id,
+          title: event.title,
+          date: event.date,
+          startTime: event.startTime,
+          endTime: event.endTime,
+          location: event.location,
+          notes: event.notes,
+          externalId: event.externalId,
+          source: event.source,
+        }).catch((e) => {
+          console.error('Google Calendar mirror error:', e);
+          return { mirrored: false };
+        });
+
         return NextResponse.json({
           success: true,
           type: 'EVENT',
           routedTo: 'EVENT',
-          summary: event.startTime ? `Event · ${event.startTime}` : 'Event scheduled',
+          syncedToGoogleCalendar: gcalSync.mirrored,
+          summary: gcalSync.mirrored
+            ? 'Event synced to Google Calendar'
+            : event.startTime
+              ? `Event · ${event.startTime}`
+              : 'Event scheduled',
           item: event,
         });
       }
@@ -553,11 +574,31 @@ export async function POST(req: NextRequest) {
         },
       });
 
+      const gcalSync = await mirrorNewEventToGoogleCalendar({
+        eventId: event.id,
+        title: event.title,
+        date: event.date,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        location: event.location,
+        notes: event.notes,
+        externalId: event.externalId,
+        source: event.source,
+      }).catch((e) => {
+        console.error('Google Calendar mirror error:', e);
+        return { mirrored: false };
+      });
+
       return NextResponse.json({
         success: true,
         type: 'EVENT',
         routedTo: 'EVENT',
-        summary: parsed.due_time ? `Event · ${parsed.due_time}` : 'Event scheduled',
+        syncedToGoogleCalendar: gcalSync.mirrored,
+        summary: gcalSync.mirrored
+          ? 'Event synced to Google Calendar'
+          : parsed.due_time
+            ? `Event · ${parsed.due_time}`
+            : 'Event scheduled',
         item: event,
         parsed,
       });
