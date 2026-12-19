@@ -11,6 +11,7 @@ import {
   Pencil,
   Send,
   Sparkles,
+  X,
 } from 'lucide-react';
 import React, { useEffect, useState } from 'react';
 import { NavItem } from '../Sidebar';
@@ -96,6 +97,8 @@ export function TodayDashboard(_props: TodayDashboardProps) {
   const [showAllInbox, setShowAllInbox] = useState(false);
   const [triageError, setTriageError] = useState<string | null>(null);
   const [notifications, setNotifications] = useState<any[]>([]);
+  const [showAllNotifications, setShowAllNotifications] = useState(false);
+  const [isDismissingNotifs, setIsDismissingNotifs] = useState(false);
   const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
   const [editingInboxItem, setEditingInboxItem] = useState<any | null>(null);
   const [triageItem, setTriageItem] = useState<{
@@ -239,9 +242,48 @@ export function TodayDashboard(_props: TodayDashboardProps) {
     await Promise.all([loadSecondaryData(), fetchDashboardData()]);
   };
 
+  const handleToggleAllNotifications = async () => {
+    const next = !showAllNotifications;
+    setShowAllNotifications(next);
+    if (next) {
+      try {
+        const res = await fetch('/api/notifications?all=true');
+        if (res.ok) setNotifications(await res.json());
+      } catch (err) {
+        console.error('Error loading all notifications:', err);
+      }
+    }
+  };
+
+  const handleDismissNotification = async (id: string) => {
+    setNotifications((prev) => prev.filter((n) => n.id !== id));
+    try {
+      await fetch(`/api/notifications?id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+    } catch (err) {
+      console.error('Error dismissing notification:', err);
+    }
+  };
+
+  const handleDismissAllNotifications = async () => {
+    if (isDismissingNotifs || notifications.length === 0) return;
+    setIsDismissingNotifs(true);
+    try {
+      const res = await fetch('/api/notifications?all=true', { method: 'DELETE' });
+      if (res.ok) {
+        setNotifications([]);
+        setShowAllNotifications(false);
+      }
+    } catch (err) {
+      console.error('Error dismissing all notifications:', err);
+    } finally {
+      setIsDismissingNotifs(false);
+    }
+  };
+
   const todayDate = appDayStart();
   const taskBeingEdited = tasks.find((t) => t.id === editingTaskId);
   const visibleInboxItems = showAllInbox ? inboxItems : inboxItems.slice(0, 5);
+  const visibleNotifications = showAllNotifications ? notifications : notifications.slice(0, 3);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-8 py-8 space-y-6">
@@ -461,26 +503,65 @@ export function TodayDashboard(_props: TodayDashboardProps) {
           {/* 3. Notifications — hidden entirely when there is nothing new */}
           {notifications.length > 0 && (
             <div className="bg-[var(--paper-card)] border border-[var(--paper-border-strong)] rounded-xl p-4 shadow-sm space-y-3">
-              <div className="flex items-center justify-between border-b border-[var(--paper-border)] pb-2.5">
-                <div className="flex items-center gap-2">
-                  <Bell className="w-4 h-4 text-[var(--paper-accent)]" />
+              <div className="flex items-center justify-between gap-2 border-b border-[var(--paper-border)] pb-2.5">
+                <div className="flex items-center gap-2 min-w-0">
+                  <Bell className="w-4 h-4 text-[var(--paper-accent)] shrink-0" />
                   <h2 className="font-bold text-sm text-[var(--paper-text)]">Notifications</h2>
+                  <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[var(--paper-card-subtle)] text-[var(--paper-muted)]">
+                    {notifications.length}
+                  </span>
                 </div>
-                <span className="text-[10px] font-mono text-[var(--paper-muted)]">
-                  {notifications.filter((n) => !n.read).length} unread
-                </span>
+                <div className="flex items-center gap-2.5 shrink-0">
+                  {notifications.length > 3 && (
+                    <button
+                      type="button"
+                      onClick={handleToggleAllNotifications}
+                      className="text-[10px] font-mono uppercase text-[var(--paper-accent)] hover:underline"
+                    >
+                      {showAllNotifications ? 'Show less' : `Show all (${notifications.length})`}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={handleDismissAllNotifications}
+                    disabled={isDismissingNotifs}
+                    className="text-[10px] font-mono uppercase text-[var(--paper-muted)] hover:text-[var(--paper-text)] disabled:opacity-50"
+                  >
+                    Dismiss all
+                  </button>
+                </div>
               </div>
 
-              <div className="space-y-1.5">
-                {notifications.slice(0, 3).map((notif) => (
+              <div
+                className={`space-y-1.5 ${showAllNotifications ? 'max-h-96 overflow-y-auto pr-1' : ''}`}
+              >
+                {visibleNotifications.map((notif) => (
                   <div
                     key={notif.id}
-                    className="p-2 rounded-lg border border-[var(--paper-border)] bg-[var(--paper-card-subtle)] text-xs flex items-center justify-between gap-2"
+                    className="p-2 rounded-lg border border-[var(--paper-border)] bg-[var(--paper-card-subtle)] text-xs flex items-start justify-between gap-2"
                   >
-                    <span className="font-medium text-[var(--paper-text)] truncate">{notif.title}</span>
-                    <span className="text-[10px] font-mono text-[var(--paper-muted)] shrink-0">
-                      {formatTimeHHMM(notif.createdAt)}
-                    </span>
+                    <div className="min-w-0 flex-1">
+                      <p className="font-medium text-[var(--paper-text)] truncate">{notif.title}</p>
+                      {notif.message && notif.message !== notif.title && (
+                        <p className="text-[11px] text-[var(--paper-muted)] mt-0.5 break-words">
+                          {notif.message}
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <span className="text-[10px] font-mono text-[var(--paper-muted)]">
+                        {formatDateDDMMYYYY(notif.createdAt)} {formatTimeHHMM(notif.createdAt)}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => handleDismissNotification(notif.id)}
+                        className="p-0.5 rounded text-[var(--paper-muted)] hover:text-[var(--paper-text)] transition-colors"
+                        title="Dismiss notification"
+                        aria-label="Dismiss notification"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
