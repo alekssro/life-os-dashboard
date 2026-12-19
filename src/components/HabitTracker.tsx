@@ -428,7 +428,7 @@ export function HabitTracker({
   const monthlyMatrix = (routine: Routine) => {
     const year = monthlyYear.year;
     return (
-      <div className="flex items-center gap-1.5">
+      <div className="flex items-center gap-1 sm:gap-1.5">
         {MONTH_LABELS.map((label, monthIndex) => {
           const monthStart = new Date(year, monthIndex, 1);
           const logDate = formatDateYYYYMMDD(dueDateInMonth(routine, monthStart));
@@ -440,7 +440,7 @@ export function HabitTracker({
               isCurrent={formatDateYYYYMMDD(monthStart) === currentMonthStart}
               title={`${formatMonthYear(monthStart)}: ${done ? 'Completed' : 'Missed'} (Click to toggle)`}
               onClick={() => toggle(routine, logDate)}
-              className="w-6 h-6"
+              className="w-5 h-5 sm:w-6 sm:h-6"
             />
           );
         })}
@@ -459,10 +459,10 @@ export function HabitTracker({
     return (
       <div
         key={routine.id}
-        className="flex items-center gap-3 py-1 border-b border-[var(--paper-border)] last:border-b-0"
+        className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 py-1.5 border-b border-[var(--paper-border)] last:border-b-0"
       >
         {/* Left: identity */}
-        <div className="flex items-center gap-2 min-w-[120px] flex-1">
+        <div className="flex items-center gap-2 flex-1 min-w-[min(100%,290px)]">
           <button
             type="button"
             onClick={() => toggleHabitOptimistic(routine.id, logDate)}
@@ -510,7 +510,7 @@ export function HabitTracker({
         </div>
 
         {/* Right: matrix */}
-        <div className="shrink-0">{matrix}</div>
+        <div className="shrink-0 max-w-full ml-auto overflow-x-auto p-1">{matrix}</div>
       </div>
     );
   };
@@ -527,7 +527,7 @@ export function HabitTracker({
   const renderColumnLabels = (labels: string[], cellClass: string, gapClass = 'gap-1.5') => (
     <div className="flex items-center gap-3">
       <div className="flex-1" />
-      <div className={`shrink-0 flex items-center ${gapClass}`}>
+      <div className={`shrink-0 max-w-full overflow-x-auto flex items-center px-1 ${gapClass}`}>
         {labels.map((label, i) => (
           <span
             key={`${label}-${i}`}
@@ -578,7 +578,7 @@ export function HabitTracker({
           {dailyView === 'WEEK' && renderColumnLabels(DAY_LABELS, 'w-6 h-6')}
           {dailyView === 'MONTH' && renderColumnLabels(DAY_LABELS, 'w-4 h-4', 'gap-1')}
 
-          <div className="overflow-x-auto">
+          <div>
             {morningRoutines.length > 0 && (
               <div className="space-y-0.5">
                 {renderSlotHeader(<Sun className="w-3.5 h-3.5 text-amber-500" />, 'Morning', morningRoutines.length)}
@@ -631,7 +631,7 @@ export function HabitTracker({
               'w-6 h-6'
             )}
 
-          <div className="overflow-x-auto">
+          <div>
             {weeklyRoutines.map((r) => renderHabitRow(r, weeklyMatrix(r)))}
           </div>
         </div>
@@ -657,10 +657,11 @@ export function HabitTracker({
 
           {renderColumnLabels(
             MONTH_LABELS.map((_, monthIndex) => String(monthIndex + 1)),
-            'w-6 h-6'
+            'w-5 h-5 sm:w-6 sm:h-6',
+            'gap-1 sm:gap-1.5'
           )}
 
-          <div className="overflow-x-auto">
+          <div>
             {monthlyRoutines.map((r) => renderHabitRow(r, monthlyMatrix(r)))}
           </div>
         </div>
