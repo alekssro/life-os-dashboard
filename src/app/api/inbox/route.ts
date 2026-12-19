@@ -33,10 +33,12 @@ function normalizeReminder(value: unknown): string | null {
 }
 
 interface SuperlistInboxMetadata {
+  taskId?: string | null;
   superlistId?: string;
   listId?: string | null;
   url?: string | null;
   dueDate?: string | null;
+  dueTime?: string | null;
   priority?: string;
   /** Items from /api/ingest/notes and /api/capture: */
   kind?: 'task' | 'reminder' | 'event' | 'note';
@@ -122,9 +124,12 @@ export async function POST(req: NextRequest) {
 
       const effectiveSuperlistId = superlistId || taskUpdates?.superlistId || null;
 
-      const existingTask = effectiveSuperlistId
+      let existingTask = effectiveSuperlistId
         ? await prisma.task.findUnique({ where: { superlistId: effectiveSuperlistId } })
         : null;
+      if (!existingTask && meta.taskId) {
+        existingTask = await prisma.task.findUnique({ where: { id: meta.taskId } });
+      }
 
       const title =
         (typeof taskUpdates?.title === 'string' && taskUpdates.title.trim()) || inboxItem.title;
@@ -133,7 +138,9 @@ export async function POST(req: NextRequest) {
           ? typeof taskUpdates.notes === 'string'
             ? taskUpdates.notes.trim() || null
             : null
-          : inboxItem.rawContent;
+          : existingTask
+            ? existingTask.notes
+            : inboxItem.rawContent;
 
       let dueDate: Date | null = null;
       if (taskUpdates?.dueDate !== undefined) {
@@ -151,21 +158,31 @@ export async function POST(req: NextRequest) {
         }
       } else {
         const fallbackDate = meta.dueDate || meta.date;
-        dueDate = fallbackDate ? parseFlexibleDate(fallbackDate) : null;
+        dueDate = fallbackDate
+          ? parseFlexibleDate(fallbackDate)
+          : (existingTask?.dueDate ?? null);
       }
 
-      const isTop3 = taskUpdates?.isTop3 !== undefined ? Boolean(taskUpdates.isTop3) : false;
+      const isTop3 =
+        taskUpdates?.isTop3 !== undefined
+          ? Boolean(taskUpdates.isTop3)
+          : (existingTask?.isTop3 ?? false);
       const recurrenceRule =
-        typeof taskUpdates?.recurrenceRule === 'string' && taskUpdates.recurrenceRule.trim()
-          ? taskUpdates.recurrenceRule.trim()
-          : null;
-      const isRecurring = Boolean(recurrenceRule || taskUpdates?.isRecurring);
+        taskUpdates?.recurrenceRule !== undefined
+          ? typeof taskUpdates.recurrenceRule === 'string' && taskUpdates.recurrenceRule.trim()
+            ? taskUpdates.recurrenceRule.trim()
+            : null
+          : (existingTask?.recurrenceRule ?? null);
+      const isRecurring =
+        taskUpdates?.isRecurring !== undefined || taskUpdates?.recurrenceRule !== undefined
+          ? Boolean(recurrenceRule || taskUpdates?.isRecurring)
+          : (existingTask?.isRecurring ?? Boolean(recurrenceRule));
       const reminderAt =
         taskUpdates?.reminderAt !== undefined
           ? normalizeReminder(taskUpdates.reminderAt)
           : meta.reminderAt
             ? normalizeReminder(meta.reminderAt)
-            : null;
+            : (existingTask?.reminderAt ?? null);
       const finalSuperlistListId =
         superlistListId || taskUpdates?.superlistListId || meta.listId || null;
       const finalSuperlistUrl = superlistUrl || taskUpdates?.superlistUrl || meta.url || null;
@@ -173,9 +190,11 @@ export async function POST(req: NextRequest) {
         ? 'SUPERLIST'
         : inboxItem.source === 'NOTE_INGEST'
           ? 'NOTE_INGEST'
-          : taskUpdates?.source === 'SUPERLIST'
-            ? 'SUPERLIST'
-            : 'MANUAL';
+          : inboxItem.source === 'HOME_ASSISTANT' || existingTask?.source === 'HOME_ASSISTANT'
+            ? 'HOME_ASSISTANT'
+            : taskUpdates?.source === 'SUPERLIST'
+              ? 'SUPERLIST'
+              : 'MANUAL';
 
       const taskData = {
         title,
@@ -218,7 +237,7 @@ export async function POST(req: NextRequest) {
         }
       }
 
-      if (!existingTask && !effectiveSuperlistId) {
+      if (!effectiveSuperlistId && !existingTask?.superlistId) {
         await mirrorNewTaskToSuperlist({
           taskId: task.id,
           title: task.title,

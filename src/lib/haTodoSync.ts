@@ -265,6 +265,12 @@ function matchDomainId(
   return partial ? partial.id : null;
 }
 
+function extractTimeFromHaDue(due: string | null | undefined): string | null {
+  if (!due) return null;
+  const m = String(due).match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/);
+  return m ? m[1] : null;
+}
+
 /** Phase B: an item created in HA (voice, UI) becomes a parsed dashboard task, mirrored to Superlist. */
 async function importHaItem(
   cfg: HaConfig,
@@ -299,7 +305,7 @@ async function importHaItem(
 
   const title = parsed?.title?.trim() || item.summary;
   const dueIso = (item.due ? item.due.slice(0, 10) : null) || parsed?.due_date || null;
-  const dueTime = parsed?.due_time || null;
+  const dueTime = parsed?.due_time || extractTimeFromHaDue(item.due) || null;
   const priority = parsed?.priority || 'NORMAL';
   const isTop3 = priority === 'TOP_3';
   const domainId = matchDomainId(parsed?.domain_hint, allDomains);
@@ -367,6 +373,60 @@ async function importHaItem(
     await haUpdateTodoItem(cfg, item.uid, {
       description: buildDescription(task.notes, task.id, superlistUrl),
     });
+  }
+
+  // If no Domain matched automatically, queue the task in Needs Review so the
+  // user can assign a Domain / Superlist list immediately.
+  if (!domainId) {
+    const inboxMetadata = JSON.stringify({
+      taskId: task.id,
+      superlistId: updated?.superlistId ?? null,
+      listId: updated?.superlistListId ?? null,
+      url: superlistUrl ?? null,
+      dueDate: dueIso,
+      dueTime,
+      priority,
+    });
+
+    if (updated?.superlistId) {
+      await prisma.inboxItem.upsert({
+        where: { superlistId: updated.superlistId },
+        create: {
+          title: task.title,
+          rawContent: task.notes || '',
+          source: 'SUPERLIST',
+          status: 'NEEDS_REVIEW',
+          suggestedType: 'TASK',
+          superlistId: updated.superlistId,
+          metadata: inboxMetadata,
+        },
+        update: {
+          title: task.title,
+          rawContent: task.notes || '',
+          status: 'NEEDS_REVIEW',
+          metadata: inboxMetadata,
+        },
+      });
+    } else {
+      await prisma.inboxItem.upsert({
+        where: { externalId: `ha-task:${task.id}` },
+        create: {
+          title: task.title,
+          rawContent: task.notes || '',
+          source: 'HOME_ASSISTANT',
+          status: 'NEEDS_REVIEW',
+          suggestedType: 'TASK',
+          externalId: `ha-task:${task.id}`,
+          metadata: inboxMetadata,
+        },
+        update: {
+          title: task.title,
+          rawContent: task.notes || '',
+          status: 'NEEDS_REVIEW',
+          metadata: inboxMetadata,
+        },
+      });
+    }
   }
 
   return { taskId: task.id, created: true };
