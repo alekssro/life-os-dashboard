@@ -84,6 +84,8 @@ function sourceBadgeLabel(source?: string | null): string {
       return 'Share';
     case 'REMARKABLE':
       return 'reMarkable';
+    case 'HOME_ASSISTANT':
+      return 'Voice';
     default:
       return 'Capture';
   }
