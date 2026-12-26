@@ -5,7 +5,7 @@ import { prisma } from '@/lib/prisma';
 import { parseFlexibleDate, serializeDueDate, withCalendarDueDate } from '@/lib/date';
 import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
-import { pushSuperlistTaskMove, pushSuperlistUpdate } from '@/lib/superlistWrite';
+import { pushSuperlistTaskDelete, pushSuperlistTaskMove, pushSuperlistUpdate } from '@/lib/superlistWrite';
 import type { UpdateSuperlistTaskArgs } from '@/lib/superlistSync';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
 import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
@@ -351,5 +351,59 @@ export async function POST(req: NextRequest) {
   } catch (error) {
     console.error('Error triaging inbox item:', error);
     return NextResponse.json({ error: 'Failed to triage item' }, { status: 500 });
+  }
+}
+
+export async function DELETE(req: NextRequest) {
+  try {
+    const { searchParams } = new URL(req.url);
+    const id = searchParams.get('id');
+
+    if (!id) {
+      return NextResponse.json({ error: 'Missing inbox item id' }, { status: 400 });
+    }
+
+    const inboxItem = await prisma.inboxItem.findUnique({ where: { id } });
+    if (!inboxItem) {
+      return NextResponse.json({ error: 'Item not found' }, { status: 404 });
+    }
+
+    const meta = parseMetadata(inboxItem.metadata);
+    const superlistIdFromInbox = inboxItem.superlistId || meta.superlistId || null;
+
+    let linkedTask = superlistIdFromInbox
+      ? await prisma.task.findUnique({ where: { superlistId: superlistIdFromInbox } })
+      : null;
+    if (!linkedTask && meta.taskId) {
+      linkedTask = await prisma.task.findUnique({ where: { id: meta.taskId } });
+    }
+
+    const effectiveSuperlistId = superlistIdFromInbox || linkedTask?.superlistId || null;
+    if (effectiveSuperlistId) {
+      const deleted = await pushSuperlistTaskDelete(effectiveSuperlistId);
+      if (!deleted.ok && !/not connected/i.test(deleted.error || '')) {
+        return NextResponse.json(
+          {
+            error: `Could not delete the task in Superlist: ${deleted.error}`,
+            superlistWarning: deleted.error,
+          },
+          { status: 502 }
+        );
+      }
+    }
+
+    if (linkedTask) {
+      await prisma.task.delete({ where: { id: linkedTask.id } });
+    }
+
+    await prisma.inboxItem.delete({ where: { id } });
+
+    return NextResponse.json({
+      success: true,
+      deletedTaskId: linkedTask?.id ?? null,
+    });
+  } catch (error) {
+    console.error('Error deleting inbox item:', error);
+    return NextResponse.json({ error: 'Failed to delete item' }, { status: 500 });
   }
 }
