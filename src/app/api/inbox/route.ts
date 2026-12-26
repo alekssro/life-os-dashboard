@@ -196,12 +196,20 @@ export async function POST(req: NextRequest) {
               ? 'SUPERLIST'
               : 'MANUAL';
 
+      const dueTime =
+        taskUpdates?.dueTime !== undefined
+          ? typeof taskUpdates.dueTime === 'string' && taskUpdates.dueTime.trim()
+            ? taskUpdates.dueTime.trim()
+            : null
+          : meta.dueTime || meta.startTime || existingTask?.dueTime || null;
+
       const taskData = {
         title,
         notes,
         status: 'TODO' as const,
         domainId,
         dueDate,
+        dueTime,
         isTop3,
         isRecurring,
         recurrenceRule,

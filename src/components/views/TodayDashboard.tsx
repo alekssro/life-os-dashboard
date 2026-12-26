@@ -45,13 +45,22 @@ interface InboxMetadata {
   notePath?: string | null;
 }
 
-function inboxItemToDraftTask(item: any) {
+function isUuid(value?: string | null): boolean {
+  if (!value) return false;
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(value);
+}
+
+function inboxItemToDraftTask(item: any, domains: Array<{ id: string; name: string }>) {
   const meta = parseInboxMetadata(item.metadata);
+  const matchedDomainId =
+    item.suggestedDomain && domains.some((d) => d.id === item.suggestedDomain)
+      ? item.suggestedDomain
+      : '';
   return {
     id: item.id,
     title: item.title,
     notes: item.rawContent || '',
-    domainId: item.suggestedDomain || '',
+    domainId: matchedDomainId,
     dueDate: meta.dueDate || meta.date || null,
     reminderAt: meta.reminderAt || 'MORNING',
     isTop3: false,
@@ -427,7 +436,7 @@ export function TodayDashboard(_props: TodayDashboardProps) {
                         </span>
                       </div>
 
-                      {(dateLabel || meta.startTime || meta.notePath) && (
+                      {(dateLabel || meta.startTime || meta.notePath || (item.suggestedDomain && !isUuid(item.suggestedDomain))) && (
                         <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono uppercase text-[var(--paper-muted)]">
                           {dateLabel && (
                             <span>
@@ -436,6 +445,11 @@ export function TodayDashboard(_props: TodayDashboardProps) {
                             </span>
                           )}
                           {!dateLabel && meta.startTime && <span>{meta.startTime}</span>}
+                          {item.suggestedDomain && !isUuid(item.suggestedDomain) && (
+                            <span className="normal-case opacity-80">
+                              Suggested: {item.suggestedDomain}
+                            </span>
+                          )}
                           {meta.notePath && (
                             <span className="normal-case truncate max-w-[220px]" title={meta.notePath}>
                               {meta.notePath}
@@ -582,7 +596,7 @@ export function TodayDashboard(_props: TodayDashboardProps) {
       <EditTaskModal
         key={editingInboxItem?.id || 'inbox-draft'}
         title="Edit Task"
-        task={editingInboxItem ? (inboxItemToDraftTask(editingInboxItem) as any) : null}
+        task={editingInboxItem ? (inboxItemToDraftTask(editingInboxItem, domains) as any) : null}
         domains={domains}
         isOpen={Boolean(editingInboxItem)}
         requireDomain={Boolean(

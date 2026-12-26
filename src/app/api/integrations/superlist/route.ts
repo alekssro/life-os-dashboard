@@ -4,11 +4,18 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
 import { parseFlexibleDate, serializeDueDate, withCalendarDueDate } from '@/lib/date';
 import { validateApiKey } from '@/lib/auth';
-import { resolveSuperlistUrl } from '@/lib/superlist';
+import { buildSuperlistTaskUrl, resolveSuperlistUrl } from '@/lib/superlist';
 import { pullSuperlistTasks } from '@/lib/superlistSync';
 import { resolveSuperlistAccessToken, tryRefreshStoredToken } from '@/lib/superlistOAuth';
-import { findOrCreateDomainForList, resolveDomainIdForList } from '@/lib/superlistDomains';
+import {
+  ensureSuperlistListForDomain,
+  findOrCreateDomainForList,
+  resolveDomainIdForList,
+} from '@/lib/superlistDomains';
 import { mapRepetitionToRoutineSchedule, routineTimeOfDayFromDue } from '@/lib/superlistRoutines';
+import { parseCaptureInput, resolveConfidentDomain, type ParsedCapture } from '@/lib/ai/parser';
+import { pushSuperlistTaskMove, pushSuperlistUpdate } from '@/lib/superlistWrite';
+import { queueTaskForDomainReview } from '@/lib/inboxQueue';
 
 /**
  * Superlist integration endpoint:
@@ -260,62 +267,242 @@ export async function POST(req: NextRequest) {
         if (outcome.linked) domainsLinked++;
       }
 
+      const allDomains = await prisma.domain.findMany({
+        select: { id: true, name: true },
+      });
+
+      let created = 0;
+      let updated = 0;
+      let skipped = 0;
+      let routinesCreated = 0;
+      let routinesUpdated = 0;
+      let routinesDeactivated = 0;
+      let tasksRemoved = 0;
+
       // Superlist inbox tasks have no list, so they have no domain to inherit.
-      // They land in the dashboard Inbox ("Needs Review") instead, where the
-      // user files them under a Domain — which creates the Superlist list.
+      // New inbox tasks get AI processing: due dates are set directly (and
+      // pushed back to Superlist), while Domain/List is auto-assigned ONLY when
+      // confidence is high; otherwise the task stays in Needs Review.
+      const MAX_INBOX_AI_PER_SYNC = 10;
+      let inboxAiProcessed = 0;
+      let inboxAutoFiled = 0;
       let inboxItemsCreated = 0;
       let inboxItemsUpdated = 0;
       const seenSuperlistIds = new Set<string>();
 
       for (const item of inboxTasks) {
         if (!item.title || !item.id) continue;
-        seenSuperlistIds.add(item.id);
 
-        const metadata = JSON.stringify({
-          superlistId: item.id,
-          listId: null,
-          url: item.url,
-          // Calendar day, so the date reads the same in every browser.
-          dueDate: serializeDueDate(item.dueDate),
-          priority: item.priority,
+        if (item.isCompleted) {
+          const existingCompleted = await prisma.task.findUnique({
+            where: { superlistId: item.id },
+          });
+          if (existingCompleted && existingCompleted.status !== 'DONE') {
+            await prisma.task.update({
+              where: { id: existingCompleted.id },
+              data: {
+                status: 'DONE',
+                completedAt: item.completedAt ? new Date(item.completedAt) : new Date(),
+              },
+            });
+          }
+          continue;
+        }
+
+        const existingInbox = await prisma.inboxItem.findUnique({
+          where: { superlistId: item.id },
         });
-        const rawContent = item.title;
-
-        const existing = await prisma.inboxItem.findUnique({
+        const existingTask = await prisma.task.findUnique({
           where: { superlistId: item.id },
         });
 
-        if (existing) {
-          if (existing.status === 'NEEDS_REVIEW') {
-            await prisma.inboxItem.update({
-              where: { id: existing.id },
-              data: { title: item.title, rawContent, metadata },
+        if (existingInbox) {
+          seenSuperlistIds.add(item.id);
+          if (existingInbox.status === 'NEEDS_REVIEW') {
+            let prevMeta: Record<string, unknown> = {};
+            if (existingInbox.metadata) {
+              try {
+                const parsedMeta = JSON.parse(existingInbox.metadata);
+                if (parsedMeta && typeof parsedMeta === 'object' && !Array.isArray(parsedMeta)) {
+                  prevMeta = parsedMeta as Record<string, unknown>;
+                }
+              } catch {
+                prevMeta = {};
+              }
+            }
+            const mergedMeta = JSON.stringify({
+              ...prevMeta,
+              superlistId: item.id,
+              listId: null,
+              url: item.url,
+              // Calendar day, so the date reads the same in every browser.
+              dueDate: serializeDueDate(item.dueDate),
+              priority: item.priority,
             });
+            await prisma.inboxItem.update({
+              where: { id: existingInbox.id },
+              data: {
+                title: item.title,
+                rawContent: existingInbox.rawContent || item.title,
+                metadata: mergedMeta,
+              },
+            });
+            if (existingTask && existingTask.status !== 'DONE') {
+              await prisma.task.update({
+                where: { id: existingTask.id },
+                data: {
+                  title: item.title,
+                  dueDate: item.dueDate ? parseFlexibleDate(item.dueDate) : null,
+                  priority: item.priority as any,
+                },
+              });
+            }
             inboxItemsUpdated++;
           }
           continue;
         }
 
-        await prisma.inboxItem.create({
-          data: {
-            title: item.title,
-            rawContent,
+        if (existingTask) {
+          seenSuperlistIds.add(item.id);
+          await queueTaskForDomainReview({
+            taskId: existingTask.id,
+            title: existingTask.title,
+            notes: existingTask.notes,
             source: 'SUPERLIST',
-            status: 'NEEDS_REVIEW',
-            suggestedType: 'TASK',
-            metadata,
+            dueDate: serializeDueDate(existingTask.dueDate),
+            dueTime: existingTask.dueTime,
+            priority: existingTask.priority,
             superlistId: item.id,
+            superlistListId: null,
+            superlistUrl: item.url,
+          });
+          inboxItemsCreated++;
+          continue;
+        }
+
+        // Brand-new Superlist Inbox task: run AI processing (capped per sync).
+        let parsed: ParsedCapture | null = null;
+        if (inboxAiProcessed < MAX_INBOX_AI_PER_SYNC) {
+          inboxAiProcessed++;
+          try {
+            parsed = await parseCaptureInput(item.title, {
+              domains: allDomains.map((d) => d.name),
+              tz: timezone,
+            });
+          } catch (e) {
+            console.warn('[superlist-sync] Inbox AI parse fallback:', (e as Error).message);
+          }
+        }
+
+        const existingDueIso = serializeDueDate(item.dueDate);
+        const aiDueIso = parsed?.due_date || null;
+        const effectiveDueIso = existingDueIso || aiDueIso || null;
+        const effectiveDueTime = parsed?.due_time || null;
+        const domainRes = resolveConfidentDomain(parsed, allDomains);
+        const confidentDomain = domainRes.domain;
+
+        const cleanedTitle = parsed?.title?.trim() || item.title;
+        const shouldUpdateTitle = Boolean(
+          parsed && cleanedTitle && cleanedTitle !== item.title && (aiDueIso || confidentDomain)
+        );
+        const effectiveTitle = shouldUpdateTitle ? cleanedTitle : item.title;
+        const effectivePriority =
+          parsed?.priority && parsed.priority !== 'NORMAL' ? parsed.priority : item.priority;
+        const isTop3 = parsed?.priority === 'TOP_3' || Boolean(item.isTop3);
+        const effectiveDueDate = effectiveDueIso ? parseFlexibleDate(effectiveDueIso) : null;
+
+        // Write extracted due date (and cleaned title) straight back to Superlist.
+        const superlistUpdateArgs: { task_uuid: string; due_date?: string | null; title?: string } = {
+          task_uuid: item.id,
+        };
+        if (!existingDueIso && aiDueIso) {
+          superlistUpdateArgs.due_date = aiDueIso;
+        }
+        if (shouldUpdateTitle) {
+          superlistUpdateArgs.title = effectiveTitle;
+        }
+        if (Object.keys(superlistUpdateArgs).length > 1) {
+          const updatedRemote = await pushSuperlistUpdate(item.id, superlistUpdateArgs);
+          if (!updatedRemote.ok) {
+            console.warn(
+              `[superlist-sync] Could not push AI update for inbox task ${item.id}: ${updatedRemote.error}`
+            );
+          }
+        }
+
+        // High-confidence Domain/List: move in Superlist and file directly without review.
+        if (confidentDomain) {
+          const ensured = await ensureSuperlistListForDomain(confidentDomain.id);
+          if (ensured.ok && ensured.listId) {
+            const moved = await pushSuperlistTaskMove(item.id, ensured.listId);
+            if (moved.ok) {
+              await prisma.task.create({
+                data: {
+                  title: effectiveTitle,
+                  notes: null,
+                  status: 'TODO',
+                  priority: effectivePriority as any,
+                  isTop3,
+                  dueDate: effectiveDueDate,
+                  dueTime: effectiveDueTime,
+                  domainId: confidentDomain.id,
+                  superlistId: item.id,
+                  superlistListId: ensured.listId,
+                  superlistUrl: buildSuperlistTaskUrl(ensured.listId, item.id),
+                  source: 'SUPERLIST',
+                },
+              });
+              created++;
+              inboxAutoFiled++;
+              continue;
+            }
+            console.warn(
+              `[superlist-sync] Could not move inbox task ${item.id} to domain ${confidentDomain.name}: ${moved.error}`
+            );
+          }
+        }
+
+        // Not high-confidence (or move failed): create the task with its due date
+        // directly AND leave it in Needs Review to assign its Domain/List.
+        seenSuperlistIds.add(item.id);
+        const task = await prisma.task.create({
+          data: {
+            title: effectiveTitle,
+            notes: null,
+            status: 'TODO',
+            priority: effectivePriority as any,
+            isTop3,
+            dueDate: effectiveDueDate,
+            dueTime: effectiveDueTime,
+            domainId: null,
+            superlistId: item.id,
+            superlistListId: null,
+            superlistUrl: item.url,
+            source: 'SUPERLIST',
           },
+        });
+        await queueTaskForDomainReview({
+          taskId: task.id,
+          title: effectiveTitle,
+          notes: null,
+          source: 'SUPERLIST',
+          dueDate: effectiveDueIso,
+          dueTime: effectiveDueTime,
+          priority: effectivePriority,
+          superlistId: item.id,
+          superlistListId: null,
+          superlistUrl: item.url,
+          suggestedDomain: domainRes.suggestedDomain,
+          domainConfidence: parsed?.domain_confidence ?? 0,
         });
         inboxItemsCreated++;
       }
 
-      // Superlist inbox items that left the Superlist inbox (moved to a list
-      // or completed there) are archived, so Needs Review only shows what is
-      // actually waiting.
+      // Superlist-linked inbox items that left the Superlist inbox (moved to a
+      // list or completed there) are archived, so Needs Review only shows what
+      // is actually waiting.
       const staleInboxItems = await prisma.inboxItem.findMany({
         where: {
-          source: 'SUPERLIST',
           status: 'NEEDS_REVIEW',
           superlistId: { not: null },
         },
@@ -329,14 +516,6 @@ export async function POST(req: NextRequest) {
         });
         inboxItemsArchived++;
       }
-
-      let created = 0;
-      let updated = 0;
-      let skipped = 0;
-      let routinesCreated = 0;
-      let routinesUpdated = 0;
-      let routinesDeactivated = 0;
-      let tasksRemoved = 0;
 
       for (const item of tasks) {
         if (!item.title || !item.id) continue;
@@ -488,6 +667,7 @@ export async function POST(req: NextRequest) {
           created: inboxItemsCreated,
           updated: inboxItemsUpdated,
           archived: inboxItemsArchived,
+          autoFiled: inboxAutoFiled,
         },
         routines: {
           created: routinesCreated,

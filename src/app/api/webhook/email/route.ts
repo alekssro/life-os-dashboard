@@ -1,21 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseCaptureInput } from '@/lib/ai/parser';
-import { parseFlexibleDate } from '@/lib/date';
+import { parseCaptureInput, resolveConfidentDomain } from '@/lib/ai/parser';
+import { parseFlexibleDate, serializeDueDate } from '@/lib/date';
 import { validateApiKey } from '@/lib/auth';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
-
-function matchDomain(
-  hint: string | undefined,
-  domains: Array<{ id: string; name: string }>
-): { id: string; name: string } | null {
-  if (!hint) return null;
-  const q = hint.trim().toLowerCase();
-  if (!q) return null;
-  const exact = domains.find((d) => d.name.toLowerCase() === q);
-  if (exact) return exact;
-  return domains.find((d) => d.name.toLowerCase().includes(q) || q.includes(d.name.toLowerCase())) || null;
-}
+import { queueTaskForDomainReview } from '@/lib/inboxQueue';
 
 export async function POST(req: NextRequest) {
   if (!validateApiKey(req)) {
@@ -44,7 +33,8 @@ export async function POST(req: NextRequest) {
       domains: allDomains.map((d) => d.name),
     });
 
-    const matchedDomain = matchDomain(parsed.domain_hint, allDomains);
+    const domainRes = resolveConfidentDomain(parsed, allDomains);
+    const domainId = domainRes.domain?.id ?? null;
     const notesText = `${parsed.notes || ''}\n\nFrom: ${fromAddress}${emailPermalink ? `\nEmail Link: ${emailPermalink}` : ''}`.trim();
 
     if (parsed.requires_triage || parsed.action === 'INBOX_TRIAGE') {
@@ -54,7 +44,7 @@ export async function POST(req: NextRequest) {
           rawContent: notesText,
           source: 'EMAIL_WEBHOOK',
           status: 'NEEDS_REVIEW',
-          suggestedDomain: matchedDomain?.name || parsed.domain_hint || null,
+          suggestedDomain: domainRes.suggestedDomain,
           suggestedType: parsed.action === 'CREATE_EVENT' ? 'EVENT' : 'TASK',
           metadata: JSON.stringify({
             from: fromAddress || null,
@@ -63,6 +53,7 @@ export async function POST(req: NextRequest) {
             date: parsed.due_date || null,
             startTime: parsed.due_time || null,
             endTime: parsed.end_time || null,
+            domainConfidence: parsed.domain_confidence,
           }),
         },
       });
@@ -92,7 +83,7 @@ export async function POST(req: NextRequest) {
         priority: parsed.priority || 'NORMAL',
         dueDate: parseFlexibleDate(parsed.due_date),
         dueTime: parsed.due_time || null,
-        domainId: matchedDomain?.id || null,
+        domainId,
         source: 'EMAIL_WEBHOOK',
       },
     });
@@ -105,7 +96,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    await mirrorNewTaskToSuperlist({
+    const mirrored = await mirrorNewTaskToSuperlist({
       taskId: task.id,
       title: task.title,
       notes: task.notes,
@@ -114,11 +105,37 @@ export async function POST(req: NextRequest) {
       domainId: task.domainId,
       superlistId: task.superlistId,
       source: task.source,
-    }).catch((e) => console.error('Superlist mirror error:', e));
+    }).catch((e) => {
+      console.error('Superlist mirror error:', e);
+      return null;
+    });
+
+    const needsDomainReview = !domainId;
+    if (needsDomainReview) {
+      await queueTaskForDomainReview({
+        taskId: task.id,
+        title: task.title,
+        notes: task.notes,
+        source: 'EMAIL_WEBHOOK',
+        dueDate: serializeDueDate(task.dueDate),
+        dueTime: task.dueTime,
+        priority: task.priority,
+        superlistId: mirrored?.superlistId ?? task.superlistId,
+        superlistListId: mirrored?.superlistListId ?? task.superlistListId,
+        superlistUrl: mirrored?.superlistUrl ?? task.superlistUrl,
+        suggestedDomain: domainRes.suggestedDomain,
+        domainConfidence: parsed.domain_confidence,
+        extraMeta: {
+          from: fromAddress || null,
+          permalink: emailPermalink || null,
+        },
+      });
+    }
 
     return NextResponse.json({
       success: true,
       routedTo: 'TASK',
+      needsDomainReview,
       taskId: task.id,
       parsed,
       permalink: emailPermalink,

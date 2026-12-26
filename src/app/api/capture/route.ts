@@ -2,12 +2,13 @@ export const dynamic = 'force-dynamic';
 
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/prisma';
-import { parseCaptureInput } from '@/lib/ai/parser';
-import { parseFlexibleDate } from '@/lib/date';
+import { parseCaptureInput, resolveConfidentDomain } from '@/lib/ai/parser';
+import { formatDateDDMMYYYY, parseFlexibleDate, serializeDueDate, withCalendarDueDate } from '@/lib/date';
 import { validateApiKey, checkRateLimit } from '@/lib/auth';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
 import { mirrorNewEventToGoogleCalendar } from '@/lib/googleCalendarWrite';
 import { NoteTarget, sendNoteToBridge } from '@/lib/notesBridge';
+import { queueTaskForDomainReview } from '@/lib/inboxQueue';
 
 function parseTagList(raw: unknown): string[] | undefined {
   if (Array.isArray(raw)) {
@@ -24,18 +25,6 @@ function parseTagList(raw: unknown): string[] | undefined {
     return cleaned.length > 0 ? Array.from(new Set(cleaned)).slice(0, 8) : undefined;
   }
   return undefined;
-}
-
-function matchDomain(
-  hint: string | undefined,
-  domains: Array<{ id: string; name: string }>
-): { id: string; name: string } | null {
-  if (!hint) return null;
-  const q = hint.trim().toLowerCase();
-  if (!q) return null;
-  const exact = domains.find((d) => d.name.toLowerCase() === q);
-  if (exact) return exact;
-  return domains.find((d) => d.name.toLowerCase().includes(q) || q.includes(d.name.toLowerCase())) || null;
 }
 
 async function routeNoteCapture(params: {
@@ -479,8 +468,8 @@ export async function POST(req: NextRequest) {
       domains: allDomains.map((d) => d.name),
     });
 
-    const matchedDomain = matchDomain(parsed.domain_hint, allDomains);
-    const domainId = matchedDomain?.id ?? null;
+    const domainRes = resolveConfidentDomain(parsed, allDomains);
+    const domainId = domainRes.domain?.id ?? null;
 
     // Ambiguous / low-confidence captures go to Needs Review
     if (parsed.requires_triage || parsed.action === 'INBOX_TRIAGE') {
@@ -497,7 +486,7 @@ export async function POST(req: NextRequest) {
           rawContent: textToProcess,
           source: captureSource,
           status: 'NEEDS_REVIEW',
-          suggestedDomain: matchedDomain?.name || parsed.domain_hint || null,
+          suggestedDomain: domainRes.suggestedDomain,
           suggestedType,
           metadata: JSON.stringify({
             dueDate: parsed.due_date || null,
@@ -509,6 +498,7 @@ export async function POST(req: NextRequest) {
             noteTarget: parsed.note_target || null,
             url: typeof extraDetails.url === 'string' ? extraDetails.url : null,
             confidence: parsed.confidence,
+            domainConfidence: parsed.domain_confidence,
             provider: parsed.provider_used,
           }),
         },
@@ -541,7 +531,7 @@ export async function POST(req: NextRequest) {
         target: parsed.note_target || 'daily',
         url: typeof extraDetails.url === 'string' ? extraDetails.url : null,
         source: captureSource,
-        domainHint: matchedDomain?.name || parsed.domain_hint,
+        domainHint: domainRes.suggestedDomain ?? undefined,
         extraMeta: {
           confidence: parsed.confidence,
           provider: parsed.provider_used,
@@ -635,7 +625,7 @@ export async function POST(req: NextRequest) {
       },
     });
 
-    await mirrorNewTaskToSuperlist({
+    const mirrored = await mirrorNewTaskToSuperlist({
       taskId: task.id,
       title: task.title,
       notes: task.notes,
@@ -644,14 +634,45 @@ export async function POST(req: NextRequest) {
       domainId: task.domainId,
       superlistId: task.superlistId,
       source: task.source,
-    }).catch((e) => console.error('Superlist mirror error:', e));
+    }).catch((e) => {
+      console.error('Superlist mirror error:', e);
+      return null;
+    });
+
+    // When domain confidence wasn't high enough to auto-assign, keep the task
+    // (with its due date already set) in Needs Review so the user picks the Domain/List.
+    const needsDomainReview = !domainId;
+    if (needsDomainReview) {
+      await queueTaskForDomainReview({
+        taskId: task.id,
+        title: task.title,
+        notes: task.notes,
+        source: captureSource,
+        dueDate: serializeDueDate(task.dueDate),
+        dueTime: task.dueTime,
+        priority: task.priority,
+        superlistId: mirrored?.superlistId ?? task.superlistId,
+        superlistListId: mirrored?.superlistListId ?? task.superlistListId,
+        superlistUrl: mirrored?.superlistUrl ?? task.superlistUrl,
+        suggestedDomain: domainRes.suggestedDomain,
+        domainConfidence: parsed.domain_confidence,
+      });
+    }
+
+    const dueLabel = task.dueDate ? ` · Due ${formatDateDDMMYYYY(task.dueDate)}` : '';
+    const summary = task.domain
+      ? `Task · ${task.domain.name}${dueLabel}`
+      : task.dueDate
+        ? `Task${dueLabel} · Needs Review`
+        : 'Task created · Needs Review';
 
     return NextResponse.json({
       success: true,
       type: 'TASK',
       routedTo: 'TASK',
-      summary: task.domain ? `Task · ${task.domain.name}` : 'Task created',
-      item: task,
+      needsDomainReview,
+      summary,
+      item: withCalendarDueDate(task),
       parsed,
     });
   } catch (error) {
