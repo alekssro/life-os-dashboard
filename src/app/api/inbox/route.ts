@@ -251,6 +251,7 @@ export async function POST(req: NextRequest) {
           title: task.title,
           notes: task.notes,
           dueDate: task.dueDate,
+          dueTime: task.dueTime,
           priority: task.priority,
           domainId: task.domainId,
           superlistId: task.superlistId,

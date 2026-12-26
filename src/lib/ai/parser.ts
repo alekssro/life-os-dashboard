@@ -1,4 +1,4 @@
-import { parseFlexibleDate, toISODate } from '../date';
+import { addMonthsClamped, parseFlexibleDate, toISODate } from '../date';
 
 export type CaptureAction = 'CREATE_TASK' | 'CREATE_EVENT' | 'CREATE_NOTE' | 'INBOX_TRIAGE';
 
@@ -83,31 +83,68 @@ const WEEKDAYS_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'vier
 
 const AI_DEBUG = process.env.AI_DEBUG === 'true';
 
-function formatNowInTz(now: Date, tz: string): { isoDate: string; weekdayEn: string; weekdayEs: string } {
+function formatNowInTz(
+  now: Date,
+  tz: string
+): {
+  isoDate: string;
+  timeHHMM: string;
+  weekdayEn: string;
+  weekdayEs: string;
+  year: number;
+  month: number;
+  day: number;
+  hour: number;
+  minute: number;
+} {
   try {
     const parts = new Intl.DateTimeFormat('en-CA', {
       timeZone: tz,
       year: 'numeric',
       month: '2-digit',
       day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hourCycle: 'h23',
       weekday: 'short',
     }).formatToParts(now);
 
     const get = (type: string) => parts.find((p) => p.type === type)?.value || '';
+    const year = Number(get('year'));
+    const month = Number(get('month'));
+    const day = Number(get('day'));
+    const rawHour = Number(get('hour'));
+    const hour = rawHour === 24 ? 0 : rawHour;
+    const minute = Number(get('minute'));
     const isoDate = `${get('year')}-${get('month')}-${get('day')}`;
-    const localDate = new Date(Number(get('year')), Number(get('month')) - 1, Number(get('day')));
+    const timeHHMM = `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`;
+    const localDate = new Date(year, month - 1, day);
     const idx = localDate.getDay();
     return {
       isoDate,
+      timeHHMM,
       weekdayEn: WEEKDAYS_EN[idx],
       weekdayEs: WEEKDAYS_ES[idx],
+      year,
+      month,
+      day,
+      hour,
+      minute,
     };
   } catch {
     const idx = now.getDay();
+    const hour = now.getHours();
+    const minute = now.getMinutes();
     return {
       isoDate: toISODate(now),
+      timeHHMM: `${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`,
       weekdayEn: WEEKDAYS_EN[idx],
       weekdayEs: WEEKDAYS_ES[idx],
+      year: now.getFullYear(),
+      month: now.getMonth() + 1,
+      day: now.getDate(),
+      hour,
+      minute,
     };
   }
 }
@@ -115,10 +152,9 @@ function formatNowInTz(now: Date, tz: string): { isoDate: string; weekdayEn: str
 function getReferenceDate(context?: ParseContext): Date {
   const now = context?.now ?? new Date();
   if (context?.tz) {
-    const { isoDate } = formatNowInTz(now, context.tz);
-    const [y, m, d] = isoDate.split('-').map(Number);
-    if (y && m && d) {
-      return new Date(y, m - 1, d, 0, 0, 0, 0);
+    const parts = formatNowInTz(now, context.tz);
+    if (parts.year && parts.month && parts.day) {
+      return new Date(parts.year, parts.month - 1, parts.day, parts.hour, parts.minute, 0, 0);
     }
   }
   return now;
@@ -137,9 +173,8 @@ function buildUpcomingCalendarLine(baseDate: Date): string {
 export function buildSystemPrompt(context?: ParseContext): string {
   const now = context?.now ?? new Date();
   const tz = context?.tz || process.env.TZ || 'Europe/Madrid';
-  const { isoDate, weekdayEn, weekdayEs } = formatNowInTz(now, tz);
-  const [y, m, d] = isoDate.split('-').map(Number);
-  const localRef = y && m && d ? new Date(y, m - 1, d) : now;
+  const { isoDate, timeHHMM, weekdayEn, weekdayEs, year, month, day } = formatNowInTz(now, tz);
+  const localRef = year && month && day ? new Date(year, month - 1, day) : now;
   const upcomingCalendar = buildUpcomingCalendarLine(localRef);
   const domains = (context?.domains || []).map((domain) => domain.trim()).filter(Boolean);
 
@@ -149,7 +184,7 @@ export function buildSystemPrompt(context?: ParseContext): string {
       : 'Identify a concise domain_hint if clear (e.g. Work, Homelab, Home, Health, Finance).';
 
   return `You are the bilingual (Spanish + English) smart capture router for a personal Life OS hub.
-Current date: ${isoDate} (${weekdayEn} / ${weekdayEs}), timezone: ${tz}.
+Current date and time: ${isoDate} ${timeHHMM} (${weekdayEn} / ${weekdayEs}), timezone: ${tz}.
 Next 7 days: ${upcomingCalendar}.
 ${domainsBlock}
 
@@ -180,7 +215,8 @@ Routing rules:
 - Do NOT downgrade a clear task to "INBOX_TRIAGE" merely because the domain is unclear: return "action": "CREATE_TASK" with high "confidence", populated "due_date", and low/zero "domain_confidence" so the app sets the due date directly and leaves domain assignment in Needs Review.
 
 Due date rules:
-- Always resolve Spanish and English date expressions directly into "due_date" (YYYY-MM-DD) and "due_time" (HH:MM 24h) using the calendar above: "hoy"/"today"/"esta tarde"/"esta noche"/"tonight", "mañana"/"tomorrow", "pasado mañana"/"day after tomorrow", weekdays ("el viernes", "este jueves", "next Monday", "antes del viernes", "by Friday"), offsets ("en N días", "in N days", "en N semanas", "in N weeks", "la semana que viene", "next week", "este fin de semana", "this weekend", "fin de mes", "end of month"), and calendar dates ("15 de enero", "Jan 15", "el día 20", "15/01", or numeric day-first DD/MM/YYYY like 05/10/2026 = 5 October 2026).
+- Always resolve Spanish and English date expressions directly into "due_date" (YYYY-MM-DD) and "due_time" (HH:MM 24h) using the calendar above: "hoy"/"today"/"esta tarde"/"esta noche"/"tonight", "mañana"/"tomorrow", "pasado mañana"/"day after tomorrow", weekdays ("el viernes", "este jueves", "next Monday", "antes del viernes", "by Friday"), offsets ("dentro de N días", "en N días", "in N days", "dentro de N semanas", "en N semanas", "in N weeks", "dentro de N meses", "en N meses", "in N months", "la semana que viene", "next week", "este fin de semana", "this weekend", "fin de mes", "end of month"), and calendar dates ("15 de enero", "Jan 15", "el día 20", "15/01", or numeric day-first DD/MM/YYYY like 05/10/2026 = 5 October 2026).
+- Resolve relative time offsets from ${isoDate} ${timeHHMM} (rolling over to the next date if past midnight): "dentro de N minutos", "en N minutos", "in N minutes", "dentro de N horas", "en N horas", "in N hours", "dentro de media hora", "en media hora", "in half an hour" — set BOTH "due_date" (YYYY-MM-DD) and "due_time" (HH:MM 24h).
 - Strip extracted date/time phrases and #domain tags from "title".
 
 Domain / List confidence rules:
@@ -310,8 +346,8 @@ function stripMatchedPhraseFromTitle(title: string, matchedText: string): string
   return title
     .replace(new RegExp(escaped, 'gi'), '')
     .replace(/\s+/g, ' ')
-    .replace(/^(?:para(?:\s+el)?|antes\s+del|el|due|by|on)\s+/i, '')
-    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|el|due|by|on)$/i, '')
+    .replace(/^(?:para(?:\s+el)?|antes\s+del|dentro\s+de|el|due|by|on)\s+/i, '')
+    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|dentro\s+de|el|due|by|on)$/i, '')
     .replace(/^[\s,-]+|[\s,-]+$/g, '')
     .trim();
 }
@@ -352,20 +388,38 @@ export function normalizeParsedCapture(
     }
   }
 
-  // Rescue fallback: when the LLM returns null/omits due_date on a task/event,
-  // extract any explicit date expression directly from the original capture text.
-  if (!dueDate && raw.due_date == null && (action === 'CREATE_TASK' || action === 'CREATE_EVENT')) {
-    const rescued = extractRuleBasedDate(fallbackText, refNow);
-    if (rescued.dueDate) {
-      dueDate = rescued.dueDate;
-      if (rescued.matchedText && title.toLowerCase().includes(rescued.matchedText.toLowerCase())) {
+  let dueTime = normalizeTimeHHMM(raw.due_time);
+
+  // Rescue fallback: when the LLM returns null/omits due_date or due_time on a task/event,
+  // extract any explicit date or relative time expression directly from the original capture text.
+  if (action === 'CREATE_TASK' || action === 'CREATE_EVENT') {
+    const needsDateRescue = !dueDate && raw.due_date == null;
+    const needsTimeRescue = !dueTime && raw.due_time == null;
+    if (needsDateRescue || needsTimeRescue) {
+      const rescued = extractRuleBasedDateTime(fallbackText, refNow);
+      let didRescue = false;
+
+      if (needsDateRescue && rescued.dueDate) {
+        dueDate = rescued.dueDate;
+        didRescue = true;
+      }
+      if (needsTimeRescue && rescued.dueTime) {
+        dueTime = rescued.dueTime;
+        // Relative time offsets (e.g. "dentro de 30 minutos") compute the exact
+        // local date including midnight rollover.
+        if (rescued.dueDate && (!dueDate || raw.due_date == null || dueDate !== rescued.dueDate)) {
+          dueDate = rescued.dueDate;
+        }
+        didRescue = true;
+      }
+
+      if (didRescue && rescued.matchedText && title.toLowerCase().includes(rescued.matchedText.toLowerCase())) {
         const stripped = stripMatchedPhraseFromTitle(title, rescued.matchedText);
         if (stripped) title = stripped;
       }
     }
   }
 
-  const dueTime = normalizeTimeHHMM(raw.due_time);
   const endTime = normalizeTimeHHMM(raw.end_time);
   const location =
     typeof raw.location === 'string' && raw.location.trim() ? raw.location.trim() : undefined;
@@ -429,32 +483,45 @@ async function parseWithOllama(text: string, context?: ParseContext): Promise<Pa
   const systemPrompt = buildSystemPrompt(context);
 
   try {
-    const res = await fetch(`${baseUrl}/api/generate`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        model,
-        prompt: `${systemPrompt}\n\nUser Input: "${text}"\n\nJSON output:`,
-        stream: false,
-        format: 'json',
-        options: { temperature: 0.1 },
-      }),
-      signal: AbortSignal.timeout(timeoutMs),
-    });
+    const callOllama = (includeThink: boolean) =>
+      fetch(`${baseUrl}/api/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          prompt: `${systemPrompt}\n\nUser Input: "${text}"\n\nJSON output:`,
+          stream: false,
+          format: 'json',
+          ...(includeThink ? { think: false } : {}),
+          options: { temperature: 0.1 },
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+
+    let res = await callOllama(true);
+    if (res.status === 400) {
+      // Older / non-thinking Ollama models reject `think: false` with HTTP 400.
+      res = await callOllama(false);
+    }
 
     if (!res.ok) {
+      console.warn(`[AI] parseWithOllama (${model}) HTTP ${res.status} ${res.statusText}`);
       if (AI_DEBUG) {
         let body = '';
         try { body = await res.text(); } catch {}
-        console.error(`[AI] parseWithOllama: HTTP ${res.status} ${res.statusText} ${body.slice(0, 200)}`);
+        console.error(`[AI] parseWithOllama body: ${body.slice(0, 200)}`);
       }
       return null;
     }
     const data = await res.json();
     const parsed = parseLLMJson(data.response);
-    if (!parsed) return null;
+    if (!parsed) {
+      console.warn(`[AI] parseWithOllama (${model}) returned unparseable JSON`);
+      return null;
+    }
     return normalizeParsedCapture(parsed, text, `ollama (${model})`, context);
   } catch (error) {
+    console.warn(`[AI] parseWithOllama (${model}) failed: ${(error as Error)?.message || error}`);
     if (AI_DEBUG) {
       console.error('[AI] parseWithOllama failed:', error);
     }
@@ -466,7 +533,7 @@ async function parseWithOllama(text: string, context?: ParseContext): Promise<Pa
 async function parseWithGemini(text: string, context?: ParseContext): Promise<ParsedCapture | null> {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) return null;
-  const model = process.env.GEMINI_MODEL || 'gemini-1.5-flash';
+  const model = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
   const systemPrompt = buildSystemPrompt(context);
 
   try {
@@ -489,10 +556,11 @@ async function parseWithGemini(text: string, context?: ParseContext): Promise<Pa
     });
 
     if (!res.ok) {
+      console.warn(`[AI] parseWithGemini (${model}) HTTP ${res.status} ${res.statusText}`);
       if (AI_DEBUG) {
         let body = '';
         try { body = await res.text(); } catch {}
-        console.error(`[AI] parseWithGemini: HTTP ${res.status} ${res.statusText} ${body.slice(0, 200)}`);
+        console.error(`[AI] parseWithGemini body: ${body.slice(0, 200)}`);
       }
       return null;
     }
@@ -500,9 +568,13 @@ async function parseWithGemini(text: string, context?: ParseContext): Promise<Pa
     const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) return null;
     const parsed = parseLLMJson(rawText);
-    if (!parsed) return null;
+    if (!parsed) {
+      console.warn(`[AI] parseWithGemini (${model}) returned unparseable JSON`);
+      return null;
+    }
     return normalizeParsedCapture(parsed, text, `gemini (${model})`, context);
   } catch (error) {
+    console.warn(`[AI] parseWithGemini (${model}) failed: ${(error as Error)?.message || error}`);
     if (AI_DEBUG) {
       console.error('[AI] parseWithGemini failed:', error);
     }
@@ -676,24 +748,93 @@ function resolveFutureMonthDay(now: Date, month: number, day: number, explicitYe
   return nextYear ? toISODate(nextYear) : undefined;
 }
 
+const COUNT_WORD_MAP: Record<string, number> = {
+  un: 1, una: 1, uno: 1, a: 1, an: 1, one: 1,
+  dos: 2, two: 2,
+  tres: 3, three: 3,
+  cuatro: 4, four: 4,
+  cinco: 5, five: 5,
+  seis: 6, six: 6,
+  siete: 7, seven: 7,
+  ocho: 8, eight: 8,
+  nueve: 9, nine: 9,
+  diez: 10, ten: 10,
+  doce: 12, twelve: 12,
+  quince: 15, fifteen: 15,
+  veinte: 20, twenty: 20,
+  treinta: 30, thirty: 30,
+  'cuarenta y cinco': 45,
+  'forty-five': 45,
+  'forty five': 45,
+};
+
+const COUNT_WORDS_PATTERN =
+  '\\d+|cuarenta\\s+y\\s+cinco|forty[\\s-]five|treinta|thirty|veinte|twenty|quince|fifteen|doce|twelve|diez|ten|nueve|nine|ocho|eight|siete|seven|seis|six|cinco|five|cuatro|four|tres|three|dos|two|uno|una|un|one|an|a';
+
 function parseCountToken(raw: string): number {
-  const lower = raw.toLowerCase();
-  if (lower === 'un' || lower === 'una' || lower === 'a' || lower === 'an') return 1;
-  const n = Number(lower);
+  const normalized = raw.trim().toLowerCase().replace(/\s+/g, ' ');
+  if (normalized in COUNT_WORD_MAP) return COUNT_WORD_MAP[normalized];
+  const n = Number(normalized);
   return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
 }
 
+function formatHHMMFromDate(d: Date): string {
+  return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+}
+
 /**
- * Extracts a concrete YYYY-MM-DD due date from bilingual (Spanish + English) text.
- * Rejects impossible calendar dates and avoids false positives like "24/7" or "May be".
+ * Extracts a concrete YYYY-MM-DD due date and optional HH:MM due time from
+ * bilingual (Spanish + English) text, supporting relative time offsets like
+ * "dentro de 30 minutos", "en media hora", and "in 2 hours" with midnight rollover.
  */
-export function extractRuleBasedDate(
+export function extractRuleBasedDateTime(
   text: string,
   now: Date = new Date()
-): { dueDate?: string; matchedText?: string } {
+): { dueDate?: string; dueTime?: string; matchedText?: string } {
   const trimmed = text.trim();
   if (!trimmed) return {};
   const today = localDateStart(now);
+
+  // 0. Relative time offsets (checked first so they resolve both date and time)
+  const inMinutesRe = new RegExp(
+    `\\b(?:para\\s+)?(?:dentro\\s+de|en|in)\\s+(${COUNT_WORDS_PATTERN})\\s+(?:minutos?|mins?|minutes?)\\b`,
+    'i'
+  );
+  const inMinutes = trimmed.match(inMinutesRe);
+  if (inMinutes) {
+    const target = new Date(now.getTime() + parseCountToken(inMinutes[1]) * 60_000);
+    return {
+      dueDate: toISODate(target),
+      dueTime: formatHHMMFromDate(target),
+      matchedText: inMinutes[0],
+    };
+  }
+
+  const inHalfHour = trimmed.match(
+    /\b(?:para\s+)?(?:dentro\s+de|en|in)\s+(?:media\s+hora|half\s+an?\s+hour)\b/i
+  );
+  if (inHalfHour) {
+    const target = new Date(now.getTime() + 30 * 60_000);
+    return {
+      dueDate: toISODate(target),
+      dueTime: formatHHMMFromDate(target),
+      matchedText: inHalfHour[0],
+    };
+  }
+
+  const inHoursRe = new RegExp(
+    `\\b(?:para\\s+)?(?:dentro\\s+de|en|in)\\s+(${COUNT_WORDS_PATTERN})\\s+(?:horas?|hrs?|hours?)\\b`,
+    'i'
+  );
+  const inHours = trimmed.match(inHoursRe);
+  if (inHours) {
+    const target = new Date(now.getTime() + parseCountToken(inHours[1]) * 60 * 60_000);
+    return {
+      dueDate: toISODate(target),
+      dueTime: formatHHMMFromDate(target),
+      matchedText: inHours[0],
+    };
+  }
 
   // 1. Explicit full numeric dates: DD/MM/YYYY (day-first) and YYYY-MM-DD
   const explicitDayFirst = trimmed.match(
@@ -785,7 +926,11 @@ export function extractRuleBasedDate(
     return { dueDate: toISODate(addDays(today, 1)), matchedText: tomorrowPhrase[0] };
   }
 
-  const inDays = trimmed.match(/\b(?:en|in)\s+(\d+|un|una|a|an)\s+(?:d[ií]as?|days?)\b/i);
+  const inDaysRe = new RegExp(
+    `\\b(?:para\\s+)?(?:dentro\\s+de|en|in)\\s+(${COUNT_WORDS_PATTERN})\\s+(?:d[ií]as?|days?)\\b`,
+    'i'
+  );
+  const inDays = trimmed.match(inDaysRe);
   if (inDays) {
     return {
       dueDate: toISODate(addDays(today, parseCountToken(inDays[1]))),
@@ -793,11 +938,27 @@ export function extractRuleBasedDate(
     };
   }
 
-  const inWeeks = trimmed.match(/\b(?:en|in)\s+(\d+|un|una|a|an)\s+(?:semanas?|weeks?)\b/i);
+  const inWeeksRe = new RegExp(
+    `\\b(?:para\\s+)?(?:dentro\\s+de|en|in)\\s+(${COUNT_WORDS_PATTERN})\\s+(?:semanas?|weeks?)\\b`,
+    'i'
+  );
+  const inWeeks = trimmed.match(inWeeksRe);
   if (inWeeks) {
     return {
       dueDate: toISODate(addDays(today, 7 * parseCountToken(inWeeks[1]))),
       matchedText: inWeeks[0],
+    };
+  }
+
+  const inMonthsRe = new RegExp(
+    `\\b(?:para\\s+)?(?:dentro\\s+de|en|in)\\s+(${COUNT_WORDS_PATTERN})\\s+(?:mes(?:es)?|months?)\\b`,
+    'i'
+  );
+  const inMonths = trimmed.match(inMonthsRe);
+  if (inMonths) {
+    return {
+      dueDate: toISODate(addMonthsClamped(today, parseCountToken(inMonths[1]))),
+      matchedText: inMonths[0],
     };
   }
 
@@ -855,6 +1016,18 @@ export function extractRuleBasedDate(
   }
 
   return {};
+}
+
+/**
+ * Extracts a concrete YYYY-MM-DD due date from bilingual (Spanish + English) text.
+ * Rejects impossible calendar dates and avoids false positives like "24/7" or "May be".
+ */
+export function extractRuleBasedDate(
+  text: string,
+  now: Date = new Date()
+): { dueDate?: string; matchedText?: string } {
+  const { dueDate, matchedText } = extractRuleBasedDateTime(text, now);
+  return dueDate ? { dueDate, matchedText } : {};
 }
 
 // 5. Offline Bilingual Rule-Based Engine (ES + EN zero-failure fallback)
@@ -981,9 +1154,12 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
     dueTime = normalizeTimeHHMM(`${timeHourOnlyEs[1]}:00`);
   }
 
-  // Date extraction relative to `now`
-  const extractedDate = extractRuleBasedDate(workingText, now);
-  let dueDate = extractedDate.dueDate;
+  // Date & relative time extraction relative to `now`
+  const extractedDateTime = extractRuleBasedDateTime(workingText, now);
+  let dueDate = extractedDateTime.dueDate;
+  if (!dueTime && extractedDateTime.dueTime) {
+    dueTime = extractedDateTime.dueTime;
+  }
   if (!dueDate && dueTime) {
     dueDate = toISODate(now);
   }
@@ -1008,8 +1184,8 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
 
   // Clean title (keep event nouns & meaningful context, strip date/time/tag tokens)
   let cleanTitle = workingText.replace(/#[\w-]+/g, '');
-  if (extractedDate.matchedText) {
-    cleanTitle = stripMatchedPhraseFromTitle(cleanTitle, extractedDate.matchedText);
+  if (extractedDateTime.matchedText) {
+    cleanTitle = stripMatchedPhraseFromTitle(cleanTitle, extractedDateTime.matchedText);
   }
   cleanTitle = cleanTitle
     .replace(/\b(?:a las|at|@)\s*\d{1,2}(?::[0-5]\d)?(?:\s*(?:am|pm))?\b/gi, '')
@@ -1017,8 +1193,8 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
     .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/g, '')
     .replace(/\b(asap|urgent|urgente|top\s*3)\b/gi, '')
     .replace(/\s+/g, ' ')
-    .replace(/^(?:para(?:\s+el)?|antes\s+del|el|due|by|on)\s+/i, '')
-    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|el|due|by|on)$/i, '')
+    .replace(/^(?:para(?:\s+el)?|antes\s+del|dentro\s+de|el|due|by|on)\s+/i, '')
+    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|dentro\s+de|el|due|by|on)$/i, '')
     .replace(/^[\s,-]+|[\s,-]+$/g, '')
     .trim();
 

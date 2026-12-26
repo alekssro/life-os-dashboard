@@ -11,7 +11,8 @@
  */
 
 import { prisma } from '@/lib/prisma';
-import { serializeDueDate } from '@/lib/date';
+import { formatSuperlistDueDate } from '@/lib/date';
+export { formatSuperlistDueDate };
 import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { resolveSuperlistAccessToken } from '@/lib/superlistOAuth';
 import { ensureSuperlistListForDomain } from '@/lib/superlistDomains';
@@ -22,6 +23,7 @@ export interface MirrorNewTaskParams {
   title: string;
   notes?: string | null;
   dueDate?: Date | string | null;
+  dueTime?: string | null;
   priority?: string | null;
   domainId?: string | null;
   superlistId?: string | null;
@@ -57,7 +59,7 @@ export async function mirrorNewTaskToSuperlist(
   const created = await pushSuperlistTaskCreation(
     params.title,
     listId,
-    serializeDueDate(params.dueDate),
+    formatSuperlistDueDate(params.dueDate, params.dueTime),
     params.priority,
     params.notes ?? null
   );

@@ -16,6 +16,7 @@ import { mapRepetitionToRoutineSchedule, routineTimeOfDayFromDue } from '@/lib/s
 import { parseCaptureInput, resolveConfidentDomain, type ParsedCapture } from '@/lib/ai/parser';
 import { pushSuperlistTaskMove, pushSuperlistUpdate } from '@/lib/superlistWrite';
 import { queueTaskForDomainReview } from '@/lib/inboxQueue';
+import { formatSuperlistDueDate } from '@/lib/superlistTaskCreation';
 
 /**
  * Superlist integration endpoint:
@@ -416,7 +417,7 @@ export async function POST(req: NextRequest) {
           task_uuid: item.id,
         };
         if (!existingDueIso && aiDueIso) {
-          superlistUpdateArgs.due_date = aiDueIso;
+          superlistUpdateArgs.due_date = formatSuperlistDueDate(aiDueIso, effectiveDueTime);
         }
         if (shouldUpdateTitle) {
           superlistUpdateArgs.title = effectiveTitle;
@@ -445,6 +446,7 @@ export async function POST(req: NextRequest) {
                   isTop3,
                   dueDate: effectiveDueDate,
                   dueTime: effectiveDueTime,
+                  reminderAt: effectiveDueTime || null,
                   domainId: confidentDomain.id,
                   superlistId: item.id,
                   superlistListId: ensured.listId,
@@ -474,6 +476,7 @@ export async function POST(req: NextRequest) {
             isTop3,
             dueDate: effectiveDueDate,
             dueTime: effectiveDueTime,
+            reminderAt: effectiveDueTime || null,
             domainId: null,
             superlistId: item.id,
             superlistListId: null,
