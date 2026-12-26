@@ -251,6 +251,35 @@ export function TodayDashboard(_props: TodayDashboardProps) {
     await Promise.all([loadSecondaryData(), fetchDashboardData()]);
   };
 
+  const handleDeleteInboxItem = async (inboxItemId: string) => {
+    const item = inboxItems.find((i) => i.id === inboxItemId);
+    if (!item) return;
+
+    const hasSuperlist = Boolean(
+      item.superlistId || parseInboxMetadata(item.metadata).superlistId
+    );
+    const confirmed = confirm(
+      `Delete "${item.title}"?` +
+        (hasSuperlist
+          ? '\n\nIt will also be deleted in Superlist (moved to the Superlist trash).'
+          : '\n\nThis cannot be undone.')
+    );
+    if (!confirmed) return;
+
+    const res = await fetch(`/api/inbox?id=${encodeURIComponent(inboxItemId)}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      alert(data.error || 'Could not delete the item');
+      return;
+    }
+
+    setEditingInboxItem(null);
+    setInboxItems((prev) => prev.filter((i) => i.id !== inboxItemId));
+    await Promise.all([loadSecondaryData(), fetchDashboardData()]);
+  };
+
   const handleToggleAllNotifications = async () => {
     const next = !showAllNotifications;
     setShowAllNotifications(next);
@@ -606,6 +635,7 @@ export function TodayDashboard(_props: TodayDashboardProps) {
         saveLabel="Save Task"
         onClose={() => setEditingInboxItem(null)}
         onSave={handleSaveInboxAsTask}
+        onDelete={handleDeleteInboxItem}
       />
     </div>
   );
