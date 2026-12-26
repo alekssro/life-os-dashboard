@@ -8,7 +8,8 @@ import { buildSuperlistTaskUrl } from '@/lib/superlist';
 import { getSetting, setSetting } from '@/lib/settings';
 import { pushSuperlistCompletion } from '@/lib/superlistWrite';
 import { mirrorNewTaskToSuperlist } from '@/lib/superlistTaskCreation';
-import { parseCaptureInput, type ParsedCapture } from '@/lib/ai/parser';
+import { parseCaptureInput, resolveConfidentDomain, type ParsedCapture } from '@/lib/ai/parser';
+import { queueTaskForDomainReview } from '@/lib/inboxQueue';
 import {
   buildDescription,
   desiredHaDue,
@@ -250,21 +251,6 @@ async function reconcile(cfg: HaConfig, summary: HaSyncSummary): Promise<void> {
   }
 }
 
-function matchDomainId(
-  hint: string | undefined,
-  domains: Array<{ id: string; name: string }>
-): string | null {
-  if (!hint) return null;
-  const q = hint.trim().toLowerCase();
-  if (!q) return null;
-  const exact = domains.find((d) => d.name.toLowerCase() === q);
-  if (exact) return exact.id;
-  const partial = domains.find(
-    (d) => d.name.toLowerCase().includes(q) || q.includes(d.name.toLowerCase())
-  );
-  return partial ? partial.id : null;
-}
-
 function extractTimeFromHaDue(due: string | null | undefined): string | null {
   if (!due) return null;
   const m = String(due).match(/^\d{4}-\d{2}-\d{2}[T ](\d{2}:\d{2})/);
@@ -308,7 +294,8 @@ async function importHaItem(
   const dueTime = parsed?.due_time || extractTimeFromHaDue(item.due) || null;
   const priority = parsed?.priority || 'NORMAL';
   const isTop3 = priority === 'TOP_3';
-  const domainId = matchDomainId(parsed?.domain_hint, allDomains);
+  const domainRes = resolveConfidentDomain(parsed, allDomains);
+  const domainId = domainRes.domain?.id ?? null;
   const notes = stripMarker(item.description) || null;
 
   // Create Task and HaTodoLink atomically so concurrent ticks cannot re-import the same uid.
@@ -375,58 +362,23 @@ async function importHaItem(
     });
   }
 
-  // If no Domain matched automatically, queue the task in Needs Review so the
-  // user can assign a Domain / Superlist list immediately.
+  // If no Domain matched with high confidence, queue the task in Needs Review so
+  // the user can assign a Domain / Superlist list immediately.
   if (!domainId) {
-    const inboxMetadata = JSON.stringify({
+    await queueTaskForDomainReview({
       taskId: task.id,
-      superlistId: updated?.superlistId ?? null,
-      listId: updated?.superlistListId ?? null,
-      url: superlistUrl ?? null,
+      title: task.title,
+      notes: task.notes,
+      source: 'HOME_ASSISTANT',
       dueDate: dueIso,
       dueTime,
       priority,
+      superlistId: updated?.superlistId ?? null,
+      superlistListId: updated?.superlistListId ?? null,
+      superlistUrl: superlistUrl ?? null,
+      suggestedDomain: domainRes.suggestedDomain,
+      domainConfidence: parsed?.domain_confidence ?? 0,
     });
-
-    if (updated?.superlistId) {
-      await prisma.inboxItem.upsert({
-        where: { superlistId: updated.superlistId },
-        create: {
-          title: task.title,
-          rawContent: task.notes || '',
-          source: 'SUPERLIST',
-          status: 'NEEDS_REVIEW',
-          suggestedType: 'TASK',
-          superlistId: updated.superlistId,
-          metadata: inboxMetadata,
-        },
-        update: {
-          title: task.title,
-          rawContent: task.notes || '',
-          status: 'NEEDS_REVIEW',
-          metadata: inboxMetadata,
-        },
-      });
-    } else {
-      await prisma.inboxItem.upsert({
-        where: { externalId: `ha-task:${task.id}` },
-        create: {
-          title: task.title,
-          rawContent: task.notes || '',
-          source: 'HOME_ASSISTANT',
-          status: 'NEEDS_REVIEW',
-          suggestedType: 'TASK',
-          externalId: `ha-task:${task.id}`,
-          metadata: inboxMetadata,
-        },
-        update: {
-          title: task.title,
-          rawContent: task.notes || '',
-          status: 'NEEDS_REVIEW',
-          metadata: inboxMetadata,
-        },
-      });
-    }
   }
 
   return { taskId: task.id, created: true };

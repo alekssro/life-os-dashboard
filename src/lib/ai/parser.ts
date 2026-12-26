@@ -18,6 +18,7 @@ export interface ParsedCapture {
   location?: string;
   priority?: 'TOP_3' | 'HIGH' | 'NORMAL' | 'LOW';
   domain_hint?: string;
+  domain_confidence: number;
   tags?: string[];
   note_target?: 'daily' | 'inbox';
   recurrence?: 'DAILY' | 'WEEKLY' | 'MONTHLY' | null;
@@ -26,7 +27,56 @@ export interface ParsedCapture {
   provider_used: string;
 }
 
+export interface DomainCandidate {
+  id: string;
+  name: string;
+}
+
+export interface DomainResolution {
+  domain: DomainCandidate | null;
+  suggestedDomain: string | null;
+  confident: boolean;
+}
+
 export const AUTO_FILE_CONFIDENCE_THRESHOLD = 0.72;
+export const DOMAIN_CONFIDENCE_THRESHOLD = 0.85;
+
+/**
+ * Resolves a parsed domain hint to a real Domain ONLY when:
+ *   1. It matches an existing Domain by exact case-insensitive name, AND
+ *   2. `domain_confidence` meets or exceeds the threshold.
+ * Otherwise `domain` is null (never auto-assigned) while `suggestedDomain`
+ * preserves the hint for display in Needs Review.
+ */
+export function resolveConfidentDomain(
+  parsed: Pick<ParsedCapture, 'domain_hint' | 'domain_confidence'> | null | undefined,
+  domains: DomainCandidate[],
+  threshold: number = DOMAIN_CONFIDENCE_THRESHOLD
+): DomainResolution {
+  const rawHint = parsed?.domain_hint?.trim();
+  if (!rawHint) {
+    return { domain: null, suggestedDomain: null, confident: false };
+  }
+
+  const q = rawHint.toLowerCase();
+  const exact = domains.find((d) => d.name.trim().toLowerCase() === q) ?? null;
+  const partial =
+    exact ??
+    domains.find((d) => {
+      const nameLower = d.name.trim().toLowerCase();
+      return nameLower.includes(q) || q.includes(nameLower);
+    }) ??
+    null;
+
+  const suggestedDomain = partial?.name ?? rawHint;
+  const conf = typeof parsed?.domain_confidence === 'number' ? parsed.domain_confidence : 0;
+
+  if (exact && conf >= threshold) {
+    return { domain: exact, suggestedDomain: exact.name, confident: true };
+  }
+
+  return { domain: null, suggestedDomain, confident: false };
+}
 
 const WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
 const WEEKDAYS_ES = ['domingo', 'lunes', 'martes', 'miércoles', 'jueves', 'viernes', 'sábado'];
@@ -62,11 +112,36 @@ function formatNowInTz(now: Date, tz: string): { isoDate: string; weekdayEn: str
   }
 }
 
+function getReferenceDate(context?: ParseContext): Date {
+  const now = context?.now ?? new Date();
+  if (context?.tz) {
+    const { isoDate } = formatNowInTz(now, context.tz);
+    const [y, m, d] = isoDate.split('-').map(Number);
+    if (y && m && d) {
+      return new Date(y, m - 1, d, 0, 0, 0, 0);
+    }
+  }
+  return now;
+}
+
+function buildUpcomingCalendarLine(baseDate: Date): string {
+  const entries: string[] = [];
+  for (let i = 0; i <= 7; i++) {
+    const d = addDays(baseDate, i);
+    const idx = d.getDay();
+    entries.push(`${toISODate(d)} (${WEEKDAYS_EN[idx]} / ${WEEKDAYS_ES[idx]})`);
+  }
+  return entries.join(', ');
+}
+
 export function buildSystemPrompt(context?: ParseContext): string {
   const now = context?.now ?? new Date();
   const tz = context?.tz || process.env.TZ || 'Europe/Madrid';
   const { isoDate, weekdayEn, weekdayEs } = formatNowInTz(now, tz);
-  const domains = (context?.domains || []).map((d) => d.trim()).filter(Boolean);
+  const [y, m, d] = isoDate.split('-').map(Number);
+  const localRef = y && m && d ? new Date(y, m - 1, d) : now;
+  const upcomingCalendar = buildUpcomingCalendarLine(localRef);
+  const domains = (context?.domains || []).map((domain) => domain.trim()).filter(Boolean);
 
   const domainsBlock =
     domains.length > 0
@@ -75,6 +150,7 @@ export function buildSystemPrompt(context?: ParseContext): string {
 
   return `You are the bilingual (Spanish + English) smart capture router for a personal Life OS hub.
 Current date: ${isoDate} (${weekdayEn} / ${weekdayEs}), timezone: ${tz}.
+Next 7 days: ${upcomingCalendar}.
 ${domainsBlock}
 
 Classify the user's capture (typed, voice memo, shared link, or email) into one of 4 actions and return STRICT JSON only (no markdown codeblocks):
@@ -88,6 +164,7 @@ Classify the user's capture (typed, voice memo, shared link, or email) into one 
   "location": "Location for events or null",
   "priority": "TOP_3" | "HIGH" | "NORMAL" | "LOW",
   "domain_hint": "Exact domain name from list or null",
+  "domain_confidence": 0.0 to 1.0 (0.0 if domain_hint is null),
   "tags": ["lowercase", "tags"],
   "note_target": "daily" | "inbox" | null,
   "recurrence": "DAILY" | "WEEKLY" | "MONTHLY" | null,
@@ -100,7 +177,48 @@ Routing rules:
 - "CREATE_EVENT": Appointment, meeting, meal, or scheduled time-bound event (dentista, reunión, cita, lunch, call with X at time).
 - "CREATE_NOTE": Ideas, thoughts, reference snippets, links/articles to save to Obsidian. Set "note_target" to "daily" for quick thoughts/journal lines and "inbox" for longer reference notes or saved URLs.
 - "INBOX_TRIAGE": Ambiguous captures, multi-item dumps, or uncertain intent. Set "requires_triage": true whenever ambiguous, multi-action, or confidence < ${AUTO_FILE_CONFIDENCE_THRESHOLD}.
-- Input dates written numerically by the user are day-first DD/MM/YYYY (e.g. 05/10/2026 = 5 October 2026), and relative Spanish/English dates ("hoy", "mañana", "el viernes", "tomorrow", "next Monday") must resolve to YYYY-MM-DD.`;
+- Do NOT downgrade a clear task to "INBOX_TRIAGE" merely because the domain is unclear: return "action": "CREATE_TASK" with high "confidence", populated "due_date", and low/zero "domain_confidence" so the app sets the due date directly and leaves domain assignment in Needs Review.
+
+Due date rules:
+- Always resolve Spanish and English date expressions directly into "due_date" (YYYY-MM-DD) and "due_time" (HH:MM 24h) using the calendar above: "hoy"/"today"/"esta tarde"/"esta noche"/"tonight", "mañana"/"tomorrow", "pasado mañana"/"day after tomorrow", weekdays ("el viernes", "este jueves", "next Monday", "antes del viernes", "by Friday"), offsets ("en N días", "in N days", "en N semanas", "in N weeks", "la semana que viene", "next week", "este fin de semana", "this weekend", "fin de mes", "end of month"), and calendar dates ("15 de enero", "Jan 15", "el día 20", "15/01", or numeric day-first DD/MM/YYYY like 05/10/2026 = 5 October 2026).
+- Strip extracted date/time phrases and #domain tags from "title".
+
+Domain / List confidence rules:
+- Only set "domain_confidence" >= ${DOMAIN_CONFIDENCE_THRESHOLD} when the domain is unmistakably certain (e.g., an explicit #Domain tag or unmistakable domain-specific context).
+- If unsure or guessing between domains, set "domain_confidence" < ${DOMAIN_CONFIDENCE_THRESHOLD} (or set "domain_hint": null and "domain_confidence": 0.0).`;
+}
+
+function parseLLMJson(raw: string): Record<string, unknown> | null {
+  if (typeof raw !== 'string') return null;
+  const cleaned = raw
+    .trim()
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
+    .trim();
+
+  try {
+    const parsed = JSON.parse(cleaned);
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>;
+    }
+  } catch {
+    // Fall back to extracting the outermost JSON object from surrounding prose.
+  }
+
+  const start = cleaned.indexOf('{');
+  const end = cleaned.lastIndexOf('}');
+  if (start !== -1 && end > start) {
+    try {
+      const parsed = JSON.parse(cleaned.slice(start, end + 1));
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
 }
 
 /**
@@ -180,25 +298,70 @@ function normalizeTags(raw: unknown): string[] | undefined {
   return out.length > 0 ? out : undefined;
 }
 
+function hasExplicitDomainHashtag(text: string, domainHint: string): boolean {
+  const escaped = domainHint.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (!escaped) return false;
+  const re = new RegExp(`#${escaped}(?![\\w-])`, 'i');
+  return re.test(text);
+}
+
+function stripMatchedPhraseFromTitle(title: string, matchedText: string): string {
+  const escaped = matchedText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return title
+    .replace(new RegExp(escaped, 'gi'), '')
+    .replace(/\s+/g, ' ')
+    .replace(/^(?:para(?:\s+el)?|antes\s+del|el|due|by|on)\s+/i, '')
+    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|el|due|by|on)$/i, '')
+    .replace(/^[\s,-]+|[\s,-]+$/g, '')
+    .trim();
+}
+
 export function normalizeParsedCapture(
   raw: Record<string, unknown>,
   fallbackText: string,
-  providerUsed: string
+  providerUsed: string,
+  context?: ParseContext
 ): ParsedCapture {
+  const refNow = getReferenceDate(context);
   const { action, coercedToTriage } = coerceAction(raw.action);
 
   const rawTitle = typeof raw.title === 'string' ? raw.title.trim() : '';
   const fallbackTitle = fallbackText.trim().split('\n')[0].slice(0, 120) || 'Captured item';
-  const title = rawTitle || fallbackTitle;
+  let title = rawTitle || fallbackTitle;
 
   const notes = typeof raw.notes === 'string' && raw.notes.trim() ? raw.notes.trim() : undefined;
 
   let dueDate: string | undefined;
-  if (typeof raw.due_date === 'string' && raw.due_date.trim()) {
-    const parsedDate = parseFlexibleDate(raw.due_date.trim());
+  const hasExplicitRawDueDate = typeof raw.due_date === 'string' && raw.due_date.trim().length > 0;
+  if (hasExplicitRawDueDate) {
+    const rawDueStr = (raw.due_date as string).trim();
+    const parsedDate = parseFlexibleDate(rawDueStr);
     if (parsedDate) {
       const iso = toISODate(parsedDate);
       if (iso) dueDate = iso;
+    } else {
+      // Only fall back for non-numeric phrases like "tomorrow" or "15 de enero".
+      // Impossible numeric dates such as "2026-02-31" or "31/02/2026" stay rejected.
+      const looksLikeFullNumericDate =
+        /^\d{4}-\d{1,2}-\d{1,2}$/.test(rawDueStr) ||
+        /^\d{1,2}[/.-]\d{1,2}[/.-]\d{4}$/.test(rawDueStr);
+      if (!looksLikeFullNumericDate) {
+        const extracted = extractRuleBasedDate(rawDueStr, refNow);
+        if (extracted.dueDate) dueDate = extracted.dueDate;
+      }
+    }
+  }
+
+  // Rescue fallback: when the LLM returns null/omits due_date on a task/event,
+  // extract any explicit date expression directly from the original capture text.
+  if (!dueDate && raw.due_date == null && (action === 'CREATE_TASK' || action === 'CREATE_EVENT')) {
+    const rescued = extractRuleBasedDate(fallbackText, refNow);
+    if (rescued.dueDate) {
+      dueDate = rescued.dueDate;
+      if (rescued.matchedText && title.toLowerCase().includes(rescued.matchedText.toLowerCase())) {
+        const stripped = stripMatchedPhraseFromTitle(title, rescued.matchedText);
+        if (stripped) title = stripped;
+      }
     }
   }
 
@@ -210,6 +373,18 @@ export function normalizeParsedCapture(
     typeof raw.domain_hint === 'string' && raw.domain_hint.trim()
       ? raw.domain_hint.trim()
       : undefined;
+
+  let domainConfidence = 0;
+  if (domainHint) {
+    if (typeof raw.domain_confidence === 'number' && !Number.isNaN(raw.domain_confidence)) {
+      domainConfidence = Math.min(1, Math.max(0, raw.domain_confidence));
+    } else if (hasExplicitDomainHashtag(fallbackText, domainHint)) {
+      domainConfidence = 1.0;
+    } else {
+      // Conservative default when an LLM omits domain_confidence: never auto-file blindly.
+      domainConfidence = 0.5;
+    }
+  }
 
   const rawConfidence = typeof raw.confidence === 'number' && !Number.isNaN(raw.confidence)
     ? raw.confidence
@@ -236,6 +411,7 @@ export function normalizeParsedCapture(
     location,
     priority: normalizePriority(raw.priority),
     domain_hint: domainHint,
+    domain_confidence: domainConfidence,
     tags: normalizeTags(raw.tags),
     note_target: noteTarget,
     recurrence: normalizeRecurrence(raw.recurrence),
@@ -275,8 +451,9 @@ async function parseWithOllama(text: string, context?: ParseContext): Promise<Pa
       return null;
     }
     const data = await res.json();
-    const parsed = JSON.parse(data.response);
-    return normalizeParsedCapture(parsed, text, `ollama (${model})`);
+    const parsed = parseLLMJson(data.response);
+    if (!parsed) return null;
+    return normalizeParsedCapture(parsed, text, `ollama (${model})`, context);
   } catch (error) {
     if (AI_DEBUG) {
       console.error('[AI] parseWithOllama failed:', error);
@@ -322,8 +499,9 @@ async function parseWithGemini(text: string, context?: ParseContext): Promise<Pa
     const data = await res.json();
     const rawText = data.candidates?.[0]?.content?.parts?.[0]?.text;
     if (!rawText) return null;
-    const parsed = JSON.parse(rawText);
-    return normalizeParsedCapture(parsed, text, `gemini (${model})`);
+    const parsed = parseLLMJson(rawText);
+    if (!parsed) return null;
+    return normalizeParsedCapture(parsed, text, `gemini (${model})`, context);
   } catch (error) {
     if (AI_DEBUG) {
       console.error('[AI] parseWithGemini failed:', error);
@@ -369,9 +547,9 @@ async function parseWithClaude(text: string, context?: ParseContext): Promise<Pa
     const content = data.content?.[0]?.text;
     if (!content) return null;
 
-    const cleaned = content.replace(/^```json\s*/, '').replace(/```$/, '').trim();
-    const parsed = JSON.parse(cleaned);
-    return normalizeParsedCapture(parsed, text, `claude (${model})`);
+    const parsed = parseLLMJson(content);
+    if (!parsed) return null;
+    return normalizeParsedCapture(parsed, text, `claude (${model})`, context);
   } catch (error) {
     if (AI_DEBUG) {
       console.error('[AI] parseWithClaude failed:', error);
@@ -418,8 +596,9 @@ async function parseWithOpenAI(text: string, context?: ParseContext): Promise<Pa
     const content = data.choices?.[0]?.message?.content;
     if (!content) return null;
 
-    const parsed = JSON.parse(content);
-    return normalizeParsedCapture(parsed, text, `openai (${model})`);
+    const parsed = parseLLMJson(content);
+    if (!parsed) return null;
+    return normalizeParsedCapture(parsed, text, `openai (${model})`, context);
   } catch (error) {
     if (AI_DEBUG) {
       console.error('[AI] parseWithOpenAI failed:', error);
@@ -438,6 +617,21 @@ const WEEKDAY_MAP: Record<string, number> = {
   saturday: 6, sat: 6, sabado: 6, 'sábado': 6,
 };
 
+const MONTH_MAP: Record<string, number> = {
+  enero: 1, ene: 1, january: 1, jan: 1,
+  febrero: 2, feb: 2, february: 2,
+  marzo: 3, mar: 3, march: 3,
+  abril: 4, abr: 4, april: 4, apr: 4,
+  mayo: 5, may: 5,
+  junio: 6, jun: 6, june: 6,
+  julio: 7, jul: 7, july: 7,
+  agosto: 8, ago: 8, august: 8, aug: 8,
+  septiembre: 9, setiembre: 9, sept: 9, sep: 9, september: 9,
+  octubre: 10, oct: 10, october: 10,
+  noviembre: 11, nov: 11, november: 11,
+  diciembre: 12, dic: 12, december: 12, dec: 12,
+};
+
 function addDays(base: Date, days: number): Date {
   const d = new Date(base);
   d.setDate(d.getDate() + days);
@@ -451,16 +645,228 @@ function nextWeekdayDate(now: Date, targetDow: number): Date {
   return addDays(now, diff);
 }
 
+function localDateStart(d: Date): Date {
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+}
+
+function buildValidYearDate(year: number, month: number, day: number): Date | null {
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const candidate = new Date(year, month - 1, day);
+  if (
+    candidate.getFullYear() !== year ||
+    candidate.getMonth() !== month - 1 ||
+    candidate.getDate() !== day
+  ) {
+    return null;
+  }
+  return candidate;
+}
+
+function resolveFutureMonthDay(now: Date, month: number, day: number, explicitYear?: number): string | undefined {
+  const today = localDateStart(now);
+  if (explicitYear) {
+    const dt = buildValidYearDate(explicitYear, month, day);
+    return dt ? toISODate(dt) : undefined;
+  }
+  const thisYear = buildValidYearDate(today.getFullYear(), month, day);
+  if (thisYear && thisYear >= today) {
+    return toISODate(thisYear);
+  }
+  const nextYear = buildValidYearDate(today.getFullYear() + 1, month, day);
+  return nextYear ? toISODate(nextYear) : undefined;
+}
+
+function parseCountToken(raw: string): number {
+  const lower = raw.toLowerCase();
+  if (lower === 'un' || lower === 'una' || lower === 'a' || lower === 'an') return 1;
+  const n = Number(lower);
+  return Number.isFinite(n) && n > 0 ? Math.floor(n) : 1;
+}
+
+/**
+ * Extracts a concrete YYYY-MM-DD due date from bilingual (Spanish + English) text.
+ * Rejects impossible calendar dates and avoids false positives like "24/7" or "May be".
+ */
+export function extractRuleBasedDate(
+  text: string,
+  now: Date = new Date()
+): { dueDate?: string; matchedText?: string } {
+  const trimmed = text.trim();
+  if (!trimmed) return {};
+  const today = localDateStart(now);
+
+  // 1. Explicit full numeric dates: DD/MM/YYYY (day-first) and YYYY-MM-DD
+  const explicitDayFirst = trimmed.match(
+    /\b(?:(?:para\s+el|antes\s+del|para|el|due|by|on)\s+)?(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b/i
+  );
+  if (explicitDayFirst) {
+    const parsed = parseFlexibleDate(explicitDayFirst[1]);
+    if (parsed) {
+      return { dueDate: toISODate(parsed), matchedText: explicitDayFirst[0] };
+    }
+    return {};
+  }
+
+  const explicitIso = trimmed.match(
+    /\b(?:(?:para\s+el|antes\s+del|para|el|due|by|on)\s+)?(\d{4}-\d{2}-\d{2})\b/i
+  );
+  if (explicitIso) {
+    const parsed = parseFlexibleDate(explicitIso[1]);
+    if (parsed) {
+      return { dueDate: toISODate(parsed), matchedText: explicitIso[0] };
+    }
+    return {};
+  }
+
+  // 2. Named months (ES & EN)
+  const esMonthMatch = trimmed.match(
+    /\b(?:(?:para\s+el|antes\s+del|el)\s+)?(\d{1,2})\s+de\s+(enero|ene|febrero|feb|marzo|mar|abril|abr|mayo|may|junio|jun|julio|jul|agosto|ago|septiembre|setiembre|sept|sep|octubre|oct|noviembre|nov|diciembre|dic)(?:\s+(?:de\s+)?(\d{4}))?\b/i
+  );
+  if (esMonthMatch) {
+    const day = Number(esMonthMatch[1]);
+    const month = MONTH_MAP[esMonthMatch[2].toLowerCase()];
+    const year = esMonthMatch[3] ? Number(esMonthMatch[3]) : undefined;
+    const dueDate = month ? resolveFutureMonthDay(today, month, day, year) : undefined;
+    if (dueDate) return { dueDate, matchedText: esMonthMatch[0] };
+  }
+
+  const enDmyMatch = trimmed.match(
+    /\b(?:(?:by|on|due)\s+)?(\d{1,2})(?:st|nd|rd|th)?\s+(?:of\s+)?(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)(?:,?\s+(\d{4}))?\b/i
+  );
+  if (enDmyMatch) {
+    const day = Number(enDmyMatch[1]);
+    const month = MONTH_MAP[enDmyMatch[2].toLowerCase()];
+    const year = enDmyMatch[3] ? Number(enDmyMatch[3]) : undefined;
+    const dueDate = month ? resolveFutureMonthDay(today, month, day, year) : undefined;
+    if (dueDate) return { dueDate, matchedText: enDmyMatch[0] };
+  }
+
+  const enMdyMatch = trimmed.match(
+    /\b(?:(?:by|on|due)\s+)?(january|jan|february|feb|march|mar|april|apr|may|june|jun|july|jul|august|aug|september|sept|sep|october|oct|november|nov|december|dec)\s+(\d{1,2})(?:st|nd|rd|th)?(?:,?\s+(\d{4}))?\b/i
+  );
+  if (enMdyMatch) {
+    const month = MONTH_MAP[enMdyMatch[1].toLowerCase()];
+    const day = Number(enMdyMatch[2]);
+    const year = enMdyMatch[3] ? Number(enMdyMatch[3]) : undefined;
+    const dueDate = month ? resolveFutureMonthDay(today, month, day, year) : undefined;
+    if (dueDate) return { dueDate, matchedText: enMdyMatch[0] };
+  }
+
+  // 3. Preposition-qualified DD/MM (day-first; avoids matching ratios like 24/7)
+  const shortDayMonth = trimmed.match(
+    /\b(?:para\s+el|antes\s+del|para|el|due|by|on)\s+(\d{1,2})[/.-](\d{1,2})\b/i
+  );
+  if (shortDayMonth) {
+    const day = Number(shortDayMonth[1]);
+    const month = Number(shortDayMonth[2]);
+    const dueDate = resolveFutureMonthDay(today, month, day);
+    if (dueDate) return { dueDate, matchedText: shortDayMonth[0] };
+  }
+
+  // 4. Relative phrases
+  const dayAfter = trimmed.match(
+    /\b(?:(?:para|due|by|on)\s+)?(?:pasado\s+ma[nñ]ana|day\s+after\s+tomorrow)\b/i
+  );
+  if (dayAfter) {
+    return { dueDate: toISODate(addDays(today, 2)), matchedText: dayAfter[0] };
+  }
+
+  const todayPhrase = trimmed.match(
+    /\b(?:(?:para|due|by)\s+)?(?:hoy|today|esta\s+(?:tarde|noche|ma[nñ]ana)|tonight|this\s+(?:evening|afternoon|morning))\b/i
+  );
+  if (todayPhrase) {
+    return { dueDate: toISODate(today), matchedText: todayPhrase[0] };
+  }
+
+  const tomorrowPhrase = trimmed.match(
+    /\b(?:(?:para|due|by)\s+)?(?:ma[nñ]ana|tomorrow)\b/i
+  );
+  if (tomorrowPhrase) {
+    return { dueDate: toISODate(addDays(today, 1)), matchedText: tomorrowPhrase[0] };
+  }
+
+  const inDays = trimmed.match(/\b(?:en|in)\s+(\d+|un|una|a|an)\s+(?:d[ií]as?|days?)\b/i);
+  if (inDays) {
+    return {
+      dueDate: toISODate(addDays(today, parseCountToken(inDays[1]))),
+      matchedText: inDays[0],
+    };
+  }
+
+  const inWeeks = trimmed.match(/\b(?:en|in)\s+(\d+|un|una|a|an)\s+(?:semanas?|weeks?)\b/i);
+  if (inWeeks) {
+    return {
+      dueDate: toISODate(addDays(today, 7 * parseCountToken(inWeeks[1]))),
+      matchedText: inWeeks[0],
+    };
+  }
+
+  const nextWeek = trimmed.match(
+    /\b(?:(?:para|by|on)\s+)?(?:la\s+semana\s+que\s+viene|(?:la\s+)?pr[oó]xima\s+semana|next\s+week)\b/i
+  );
+  if (nextWeek) {
+    return { dueDate: toISODate(nextWeekdayDate(today, 1)), matchedText: nextWeek[0] };
+  }
+
+  const weekend = trimmed.match(
+    /\b(?:(?:para|by|on)\s+)?(?:(?:este|el|this)\s+)?(?:fin\s+de\s+semana|weekend)\b/i
+  );
+  if (weekend) {
+    const diff = (6 - today.getDay() + 7) % 7;
+    return { dueDate: toISODate(addDays(today, diff)), matchedText: weekend[0] };
+  }
+
+  const endOfMonth = trimmed.match(
+    /\b(?:(?:a|para|by|on)\s+)?(?:fin(?:al)?\s+de\s+mes|end\s+of(?:\s+the)?\s+month)\b/i
+  );
+  if (endOfMonth) {
+    const lastDay = new Date(today.getFullYear(), today.getMonth() + 1, 0);
+    return { dueDate: toISODate(lastDay), matchedText: endOfMonth[0] };
+  }
+
+  const weekdayRegex =
+    /\b(?:(?:para\s+el|antes\s+del|el|este|pr[oó]ximo|proximo|next|on|this|by)\s+)?(monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun|lunes|martes|mi[eé]rcoles|miercoles|jueves|viernes|s[aá]bado|sabado|domingo)\b/i;
+  const weekdayMatch = trimmed.match(weekdayRegex);
+  if (weekdayMatch) {
+    const dow = WEEKDAY_MAP[weekdayMatch[1].toLowerCase()];
+    if (dow !== undefined) {
+      return { dueDate: toISODate(nextWeekdayDate(today, dow)), matchedText: weekdayMatch[0] };
+    }
+  }
+
+  const dayOfMonth = trimmed.match(
+    /\b(?:el\s+d[ií]a|para\s+el|antes\s+del|on\s+the)\s+(\d{1,2})(?:st|nd|rd|th)?\b/i
+  );
+  if (dayOfMonth) {
+    const day = Number(dayOfMonth[1]);
+    if (day >= 1 && day <= 31) {
+      const thisMonth = buildValidYearDate(today.getFullYear(), today.getMonth() + 1, day);
+      if (thisMonth && thisMonth >= today) {
+        return { dueDate: toISODate(thisMonth), matchedText: dayOfMonth[0] };
+      }
+      for (let offset = 1; offset <= 12; offset++) {
+        const probe = new Date(today.getFullYear(), today.getMonth() + offset, 1);
+        const candidate = buildValidYearDate(probe.getFullYear(), probe.getMonth() + 1, day);
+        if (candidate) {
+          return { dueDate: toISODate(candidate), matchedText: dayOfMonth[0] };
+        }
+      }
+    }
+  }
+
+  return {};
+}
+
 // 5. Offline Bilingual Rule-Based Engine (ES + EN zero-failure fallback)
 export function parseRuleBased(text: string, context?: ParseContext): ParsedCapture {
   const trimmed = text.trim();
-  const lower = trimmed.toLowerCase();
-  const now = context?.now ?? new Date();
+  const now = getReferenceDate(context);
   const knownDomains = (context?.domains || []).map((d) => d.trim()).filter(Boolean);
 
   // Extract hashtags
   const tagMatches = Array.from(trimmed.matchAll(/#([\w-]+)/g)).map((m) => m[1]);
   let domainHint: string | undefined;
+  let domainConfidence = 0;
   const extraTags: string[] = [];
 
   for (const rawTag of tagMatches) {
@@ -469,8 +875,10 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
     );
     if (!domainHint && matchedDomain) {
       domainHint = matchedDomain;
+      domainConfidence = 1.0;
     } else if (!domainHint && knownDomains.length === 0) {
       domainHint = rawTag;
+      domainConfidence = 0.9;
     } else {
       extraTags.push(rawTag.toLowerCase());
     }
@@ -488,6 +896,7 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
       title: body.split('\n')[0].slice(0, 80),
       notes: body,
       domain_hint: domainHint,
+      domain_confidence: domainConfidence,
       tags: tags.length > 0 ? tags : undefined,
       note_target: noteTarget,
       priority: 'NORMAL',
@@ -520,6 +929,7 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
       title: titleWithoutUrl || urlMatch[0],
       notes: workingText,
       domain_hint: domainHint,
+      domain_confidence: domainConfidence,
       tags,
       note_target: 'inbox',
       priority: 'NORMAL',
@@ -540,6 +950,7 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
       title: nonEmptyLines[0]?.slice(0, 80) || workingText.slice(0, 80),
       notes: workingText,
       domain_hint: domainHint,
+      domain_confidence: domainConfidence,
       tags: extraTags.length > 0 ? extraTags.slice(0, 5) : undefined,
       priority: 'NORMAL',
       confidence: 0.5,
@@ -571,35 +982,10 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
   }
 
   // Date extraction relative to `now`
-  let dueDate: string | undefined;
-  const explicitDayFirst = workingText.match(/\b(\d{1,2}[/.-]\d{1,2}[/.-]\d{4})\b/);
-  const explicitIso = workingText.match(/\b(\d{4}-\d{2}-\d{2})\b/);
-
-  if (explicitDayFirst) {
-    const parsed = parseFlexibleDate(explicitDayFirst[1]);
-    if (parsed) dueDate = toISODate(parsed);
-  } else if (explicitIso) {
-    const parsed = parseFlexibleDate(explicitIso[1]);
-    if (parsed) dueDate = toISODate(parsed);
-  }
-
-  const weekdayRegex =
-    /\b(?:(?:el|este|pr[oó]ximo|proximo|next|on|this)\s+)?(monday|mon|tuesday|tue|wednesday|wed|thursday|thu|friday|fri|saturday|sat|sunday|sun|lunes|martes|mi[eé]rcoles|jueves|viernes|s[aá]bado|domingo)\b/i;
-  const weekdayMatch = workingLower.match(weekdayRegex);
-
-  if (!dueDate) {
-    if (/\bpasado\s+ma[nñ]ana\b/i.test(workingLower)) {
-      dueDate = toISODate(addDays(now, 2));
-    } else if (/\b(today|hoy)\b/i.test(workingLower)) {
-      dueDate = toISODate(now);
-    } else if (/\b(tomorrow|ma[nñ]ana)\b/i.test(workingLower)) {
-      dueDate = toISODate(addDays(now, 1));
-    } else if (weekdayMatch) {
-      const dow = WEEKDAY_MAP[weekdayMatch[1].toLowerCase()];
-      if (dow !== undefined) {
-        dueDate = toISODate(nextWeekdayDate(now, dow));
-      }
-    }
+  const extractedDate = extractRuleBasedDate(workingText, now);
+  let dueDate = extractedDate.dueDate;
+  if (!dueDate && dueTime) {
+    dueDate = toISODate(now);
   }
 
   // Priority detection (EN + ES)
@@ -621,18 +1007,18 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
   }
 
   // Clean title (keep event nouns & meaningful context, strip date/time/tag tokens)
-  let cleanTitle = workingText
-    .replace(/#[\w-]+/g, '')
-    .replace(/\b\d{1,2}[/.-]\d{1,2}[/.-]\d{4}\b/g, '')
-    .replace(/\b\d{4}-\d{2}-\d{2}\b/g, '')
-    .replace(/\b(?:due|para)\s+(?:today|hoy|tomorrow|ma[nñ]ana|pasado\s+ma[nñ]ana)\b/gi, '')
-    .replace(/\b(?:pasado\s+ma[nñ]ana|today|hoy|tomorrow|ma[nñ]ana)\b/gi, '')
-    .replace(weekdayRegex, '')
+  let cleanTitle = workingText.replace(/#[\w-]+/g, '');
+  if (extractedDate.matchedText) {
+    cleanTitle = stripMatchedPhraseFromTitle(cleanTitle, extractedDate.matchedText);
+  }
+  cleanTitle = cleanTitle
     .replace(/\b(?:a las|at|@)\s*\d{1,2}(?::[0-5]\d)?(?:\s*(?:am|pm))?\b/gi, '')
     .replace(/\b\d{1,2}(?::[0-5]\d)?\s*(?:am|pm)\b/gi, '')
     .replace(/\b([01]?\d|2[0-3]):[0-5]\d\b/g, '')
     .replace(/\b(asap|urgent|urgente|top\s*3)\b/gi, '')
     .replace(/\s+/g, ' ')
+    .replace(/^(?:para(?:\s+el)?|antes\s+del|el|due|by|on)\s+/i, '')
+    .replace(/\s+(?:para(?:\s+el)?|antes\s+del|el|due|by|on)$/i, '')
     .replace(/^[\s,-]+|[\s,-]+$/g, '')
     .trim();
 
@@ -648,6 +1034,7 @@ export function parseRuleBased(text: string, context?: ParseContext): ParsedCapt
     due_time: dueTime,
     priority,
     domain_hint: domainHint,
+    domain_confidence: domainConfidence,
     tags: extraTags.length > 0 ? extraTags.slice(0, 5) : undefined,
     recurrence,
     confidence: 0.8,

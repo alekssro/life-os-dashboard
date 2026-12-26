@@ -8,9 +8,11 @@
  */
 import {
   buildSystemPrompt,
+  extractRuleBasedDate,
   normalizeParsedCapture,
   normalizeTimeHHMM,
   parseRuleBased,
+  resolveConfidentDomain,
 } from '../src/lib/ai/parser';
 import { formatSharedCaptureText } from '../src/lib/notesBridge';
 
@@ -160,8 +162,128 @@ check('buildSystemPrompt includes date', prompt.includes('2026-12-14'), true);
 check('buildSystemPrompt includes bilingual weekday', prompt.includes('Monday / lunes'), true);
 check('buildSystemPrompt includes timezone', prompt.includes('Europe/Madrid'), true);
 check('buildSystemPrompt includes domains', prompt.includes('Work, Homelab, Home'), true);
+check('buildSystemPrompt includes 7-day calendar', prompt.includes('2026-12-21 (Monday / lunes)'), true);
+check('buildSystemPrompt includes domain_confidence', prompt.includes('domain_confidence'), true);
 
-// 8. formatSharedCaptureText
+// 8. Expanded ES/EN date extraction & title cleanup
+const esIn3Days = parseRuleBased('Enviar informe en 3 días', { now: monday, domains });
+check('ES en 3 días -> date + clean title', [esIn3Days.due_date, esIn3Days.title], ['2026-12-17', 'Enviar informe']);
+
+const enIn2Days = parseRuleBased('Review PR in 2 days', { now: monday, domains });
+check('EN in 2 days -> date + clean title', [enIn2Days.due_date, enIn2Days.title], ['2026-12-16', 'Review PR']);
+
+const esIn1Week = parseRuleBased('Llamar al seguro en una semana', { now: monday, domains });
+check('ES en una semana -> +7 days', [esIn1Week.due_date, esIn1Week.title], ['2026-12-21', 'Llamar al seguro']);
+
+const enIn2Weeks = parseRuleBased('Renew passport in 2 weeks', { now: monday, domains });
+check('EN in 2 weeks -> +14 days', [enIn2Weeks.due_date, enIn2Weeks.title], ['2026-12-28', 'Renew passport']);
+
+const esNextWeek = parseRuleBased('Organizar trastero la semana que viene', { now: monday, domains });
+check('ES la semana que viene -> next Monday', [esNextWeek.due_date, esNextWeek.title], ['2026-12-21', 'Organizar trastero']);
+
+const enNextWeek = parseRuleBased('Plan budget next week', { now: monday, domains });
+check('EN next week -> next Monday', [enNextWeek.due_date, enNextWeek.title], ['2026-12-21', 'Plan budget']);
+
+const enDayAfter = parseRuleBased('Buy gift day after tomorrow', { now: monday, domains });
+check('EN day after tomorrow -> +2 days', [enDayAfter.due_date, enDayAfter.title], ['2026-12-16', 'Buy gift']);
+
+const esEstaTarde = parseRuleBased('Sacar basura esta tarde', { now: monday, domains });
+check('ES esta tarde -> today', [esEstaTarde.due_date, esEstaTarde.title], ['2026-12-14', 'Sacar basura']);
+
+const enTonight = parseRuleBased('Charge watch tonight', { now: monday, domains });
+check('EN tonight -> today', [enTonight.due_date, enTonight.title], ['2026-12-14', 'Charge watch']);
+
+const esWeekend = parseRuleBased('Limpiar coche este fin de semana', { now: monday, domains });
+check('ES este fin de semana -> Saturday', [esWeekend.due_date, esWeekend.title], ['2026-12-19', 'Limpiar coche']);
+
+const esEndOfMonth = parseRuleBased('Revisar facturas fin de mes', { now: monday, domains });
+check('ES fin de mes -> Dec 31', [esEndOfMonth.due_date, esEndOfMonth.title], ['2026-12-31', 'Revisar facturas']);
+
+const esNamedMonth = parseRuleBased('Renovar ITV 15 de enero', { now: monday, domains });
+check('ES 15 de enero -> next year Jan 15', [esNamedMonth.due_date, esNamedMonth.title], ['2027-01-15', 'Renovar ITV']);
+
+const enNamedMonth = parseRuleBased('Book flight Jan 15', { now: monday, domains });
+check('EN Jan 15 -> next year Jan 15', [enNamedMonth.due_date, enNamedMonth.title], ['2027-01-15', 'Book flight']);
+
+const esDayOfMonth = parseRuleBased('Pagar comunidad el día 20', { now: monday, domains });
+check('ES el día 20 -> Dec 20', [esDayOfMonth.due_date, esDayOfMonth.title], ['2026-12-20', 'Pagar comunidad']);
+
+const esShortDate = parseRuleBased('Declaración para el 05/01', { now: monday, domains });
+check('ES para el 05/01 -> next year Jan 5', [esShortDate.due_date, esShortDate.title], ['2027-01-05', 'Declaración']);
+
+const esTimeOnly = parseRuleBased('Llamar a Ana a las 17:00', { now: monday, domains });
+check('ES time-only -> today + 17:00', [esTimeOnly.due_date, esTimeOnly.due_time, esTimeOnly.title], [
+  '2026-12-14',
+  '17:00',
+  'Llamar a Ana',
+]);
+
+// False-positive guards
+check('false positive guard: May be late', extractRuleBasedDate('May be late', monday).dueDate, undefined);
+check('false positive guard: Support 24/7', extractRuleBasedDate('Support 24/7', monday).dueDate, undefined);
+
+// 9. domain_confidence & resolveConfidentDomain
+const domainCandidates = [
+  { id: 'd-work', name: 'Work' },
+  { id: 'd-homelab', name: 'Homelab' },
+  { id: 'd-home', name: 'Home' },
+];
+
+check('explicit #Home sets domain_confidence=1.0', [esToday.domain_hint, esToday.domain_confidence], ['Home', 1]);
+check('no #domain sets domain_confidence=0', [esTomorrow.domain_hint, esTomorrow.domain_confidence], [undefined, 0]);
+
+const highConfRes = resolveConfidentDomain({ domain_hint: 'home', domain_confidence: 0.92 }, domainCandidates);
+check('resolveConfidentDomain high conf exact match auto-assigns', [highConfRes.confident, highConfRes.domain?.id], [true, 'd-home']);
+
+const medConfRes = resolveConfidentDomain({ domain_hint: 'Home', domain_confidence: 0.7 }, domainCandidates);
+check('resolveConfidentDomain medium conf leaves domain null', [medConfRes.confident, medConfRes.domain, medConfRes.suggestedDomain], [false, null, 'Home']);
+
+const omittedConf = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Clean kitchen', domain_hint: 'Home', confidence: 0.95 },
+  'Clean kitchen',
+  'ollama (test)',
+  { now: monday, domains }
+);
+const omittedConfRes = resolveConfidentDomain(omittedConf, domainCandidates);
+check('omitted domain_confidence defaults conservative (0.5)', [omittedConf.domain_confidence, omittedConfRes.confident, omittedConfRes.domain], [0.5, false, null]);
+
+const fuzzyConfRes = resolveConfidentDomain({ domain_hint: 'Home Lab', domain_confidence: 0.95 }, domainCandidates);
+check('partial/fuzzy domain never auto-assigns even at 0.95', [fuzzyConfRes.confident, fuzzyConfRes.domain], [false, null]);
+
+const hashFallbackConf = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Fix sink', domain_hint: 'Home', confidence: 0.9 },
+  'Fix sink #Home',
+  'ollama (test)',
+  { now: monday, domains }
+);
+check('explicit #Home hashtag sets domain_confidence=1.0 when omitted by LLM', hashFallbackConf.domain_confidence, 1);
+
+// 10. LLM date rescue fallback
+const rescuedTask = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Comprar leche mañana', due_date: null, confidence: 0.9 },
+  'Comprar leche mañana',
+  'ollama (test)',
+  { now: monday, domains }
+);
+check('LLM omitted due_date rescued from text & cleaned from title', [rescuedTask.due_date, rescuedTask.title], ['2026-12-15', 'Comprar leche']);
+
+const badNumericDate = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Check date', due_date: '2026-02-31', confidence: 0.9 },
+  'Check date tomorrow',
+  'ollama (test)',
+  { now: monday, domains }
+);
+check('explicit invalid numeric due_date stays undefined (not rescued)', badNumericDate.due_date, undefined);
+
+const phraseDateFromLlm = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Send tax form', due_date: 'tomorrow', confidence: 0.9 },
+  'Send tax form',
+  'ollama (test)',
+  { now: monday, domains }
+);
+check('non-numeric LLM due_date phrase resolves cleanly', phraseDateFromLlm.due_date, '2026-12-15');
+
+// 11. formatSharedCaptureText
 const dedupedShare = formatSharedCaptureText({
   title: 'Interesting Post',
   text: 'Check this out https://example.com/post',

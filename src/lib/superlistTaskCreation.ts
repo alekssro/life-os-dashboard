@@ -28,16 +28,24 @@ export interface MirrorNewTaskParams {
   source?: string | null;
 }
 
+export interface MirrorNewTaskResult {
+  superlistId: string;
+  superlistListId: string | null;
+  superlistUrl: string | null;
+}
+
 /**
  * After a Life OS task is created locally, mirror it into Superlist when
  * connected and update the local row with the Superlist ids/URL.
  */
-export async function mirrorNewTaskToSuperlist(params: MirrorNewTaskParams): Promise<void> {
+export async function mirrorNewTaskToSuperlist(
+  params: MirrorNewTaskParams
+): Promise<MirrorNewTaskResult | null> {
   // Skip if the task already exists in Superlist.
-  if (params.superlistId || params.source === 'SUPERLIST') return;
+  if (params.superlistId || params.source === 'SUPERLIST') return null;
 
   const resolved = await resolveSuperlistAccessToken();
-  if (!resolved.ok) return;
+  if (!resolved.ok) return null;
 
   // Ensure the domain has a Superlist list to file the task under.
   let listId: string | null = null;
@@ -55,16 +63,23 @@ export async function mirrorNewTaskToSuperlist(params: MirrorNewTaskParams): Pro
   );
   if (!created.ok || !created.taskId) {
     console.warn(`Superlist task creation failed for task ${params.taskId}: ${created.error}`);
-    return;
+    return null;
   }
 
+  const superlistUrl = created.url ?? buildSuperlistTaskUrl(created.listId ?? null, created.taskId);
   await prisma.task.update({
     where: { id: params.taskId },
     data: {
       superlistId: created.taskId,
       superlistListId: created.listId ?? null,
-      superlistUrl: created.url ?? buildSuperlistTaskUrl(created.listId ?? null, created.taskId),
+      superlistUrl,
       source: 'SUPERLIST',
     },
   });
+
+  return {
+    superlistId: created.taskId,
+    superlistListId: created.listId ?? null,
+    superlistUrl,
+  };
 }
