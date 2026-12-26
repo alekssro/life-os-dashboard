@@ -98,6 +98,25 @@ export function withCalendarDueDate<T extends { dueDate?: Date | string | null }
 }
 
 /**
+ * Formats a task due date (+ optional HH:MM time) for Superlist MCP:
+ * `YYYY-MM-DD HH:MM:00` when timed, `YYYY-MM-DD` when date-only.
+ */
+export function formatSuperlistDueDate(
+  dueDate: Date | string | null | undefined,
+  dueTime?: string | null
+): string | null {
+  const iso = serializeDueDate(dueDate);
+  if (!iso) return null;
+  if (dueTime) {
+    const m = dueTime.trim().match(/^([01]?\d|2[0-3]):([0-5]\d)$/);
+    if (m) {
+      return `${iso} ${m[1].padStart(2, '0')}:${m[2]}:00`;
+    }
+  }
+  return iso;
+}
+
+/**
  * The real calendar day as YYYY-MM-DD, unaffected by the 05:00 boundary.
  * Use it when the user explicitly picks a date (due dates, "Today" button).
  */

@@ -14,6 +14,7 @@ import {
   parseRuleBased,
   resolveConfidentDomain,
 } from '../src/lib/ai/parser';
+import { formatSuperlistDueDate } from '../src/lib/date';
 import { formatSharedCaptureText } from '../src/lib/notesBridge';
 
 let failures = 0;
@@ -283,7 +284,98 @@ const phraseDateFromLlm = normalizeParsedCapture(
 );
 check('non-numeric LLM due_date phrase resolves cleanly', phraseDateFromLlm.due_date, '2026-12-15');
 
-// 11. formatSharedCaptureText
+// 11. Relative ES/EN "dentro de" dates, times, midnight rollover, word counts & rescue
+const sat0139 = new Date(2026, 11, 26, 1, 39, 0);
+const sat2345 = new Date(2026, 11, 26, 23, 45, 0);
+
+const dentro5Dias = parseRuleBased('Probar nueva versión dentro de 5 días', { now: sat0139, domains });
+check('ES dentro de 5 días -> due_date + clean title + domain_confidence=0', [
+  dentro5Dias.due_date,
+  dentro5Dias.due_time,
+  dentro5Dias.title,
+  dentro5Dias.domain_confidence,
+], ['2026-12-31', undefined, 'Probar nueva versión', 0]);
+
+const dentro30Min = parseRuleBased('Probar nueva versión dentro de 30 minutos', { now: sat0139, domains });
+check('ES dentro de 30 minutos -> today + 02:09 + clean title', [
+  dentro30Min.due_date,
+  dentro30Min.due_time,
+  dentro30Min.title,
+], ['2026-12-26', '02:09', 'Probar nueva versión']);
+
+const midnightRoll = parseRuleBased('Revisar backup dentro de 30 minutos', { now: sat2345, domains });
+check('ES dentro de 30 minutos midnight rollover -> next day 00:15', [
+  midnightRoll.due_date,
+  midnightRoll.due_time,
+  midnightRoll.title,
+], ['2026-12-27', '00:15', 'Revisar backup']);
+
+const dentro2Horas = parseRuleBased('Llamar dentro de 2 horas', { now: monday, domains });
+check('ES dentro de 2 horas -> 12:00', [dentro2Horas.due_date, dentro2Horas.due_time, dentro2Horas.title], [
+  '2026-12-14',
+  '12:00',
+  'Llamar',
+]);
+
+const mediaHora = parseRuleBased('Revisar correo en media hora', { now: monday, domains });
+check('ES en media hora -> 10:30', [mediaHora.due_date, mediaHora.due_time, mediaHora.title], [
+  '2026-12-14',
+  '10:30',
+  'Revisar correo',
+]);
+
+const en45Min = parseRuleBased('Check build in 45 minutes', { now: monday, domains });
+check('EN in 45 minutes -> 10:45', [en45Min.due_date, en45Min.due_time, en45Min.title], [
+  '2026-12-14',
+  '10:45',
+  'Check build',
+]);
+
+const dentro2Meses = parseRuleBased('Renovar seguro dentro de 2 meses', { now: monday, domains });
+check('ES dentro de 2 meses -> +2 months', [dentro2Meses.due_date, dentro2Meses.title], [
+  '2027-02-14',
+  'Renovar seguro',
+]);
+
+const dentroCincoDias = parseRuleBased('Pagar dentro de cinco días', { now: monday, domains });
+check('ES word number cinco días -> +5 days', [dentroCincoDias.due_date, dentroCincoDias.title], [
+  '2026-12-19',
+  'Pagar',
+]);
+
+const rescueBothNull = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Probar nueva versión dentro de 30 minutos', due_date: null, due_time: null, confidence: 0.9 },
+  'Probar nueva versión dentro de 30 minutos',
+  'ollama (test)',
+  { now: sat0139, domains }
+);
+check('LLM rescue when due_date and due_time are null', [
+  rescueBothNull.due_date,
+  rescueBothNull.due_time,
+  rescueBothNull.title,
+], ['2026-12-26', '02:09', 'Probar nueva versión']);
+
+const rescueTimeOnly = normalizeParsedCapture(
+  { action: 'CREATE_TASK', title: 'Probar nueva versión dentro de 30 minutos', due_date: '2026-12-26', due_time: null, confidence: 0.9 },
+  'Probar nueva versión dentro de 30 minutos',
+  'ollama (test)',
+  { now: sat0139, domains }
+);
+check('LLM rescue when due_date set but due_time is null', [
+  rescueTimeOnly.due_date,
+  rescueTimeOnly.due_time,
+  rescueTimeOnly.title,
+], ['2026-12-26', '02:09', 'Probar nueva versión']);
+
+const promptWithTime = buildSystemPrompt({ now: sat0139, tz: 'Europe/Madrid', domains });
+check('buildSystemPrompt includes current HH:MM time', promptWithTime.includes('2026-12-26 01:39'), true);
+check('buildSystemPrompt mentions dentro de', promptWithTime.includes('dentro de'), true);
+
+// 12. formatSuperlistDueDate
+check('formatSuperlistDueDate timed', formatSuperlistDueDate('2026-12-26', '02:09'), '2026-12-26 02:09:00');
+check('formatSuperlistDueDate date-only', formatSuperlistDueDate('2026-12-31', null), '2026-12-31');
+
+// 13. formatSharedCaptureText
 const dedupedShare = formatSharedCaptureText({
   title: 'Interesting Post',
   text: 'Check this out https://example.com/post',

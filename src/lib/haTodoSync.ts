@@ -308,6 +308,7 @@ async function importHaItem(
       isTop3,
       dueDate: dueIso ? parseISODateLocal(dueIso) : null,
       dueTime,
+      reminderAt: dueTime || null,
       domainId,
       source: 'HOME_ASSISTANT',
       haLink: {
@@ -342,6 +343,7 @@ async function importHaItem(
     title: task.title,
     notes: task.notes,
     dueDate: task.dueDate,
+    dueTime: task.dueTime,
     priority: task.priority,
     domainId: task.domainId,
     superlistId: task.superlistId,
